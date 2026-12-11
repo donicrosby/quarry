@@ -104,6 +104,14 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 - FastAPI server: `uv run quarry server` (port 8000, starts Temporal worker in-process).
 - `--no-worker` flag on server disables in-process worker for manual worker deployment.
 
+## Worktree workflow (per-task checkouts)
+
+- **Every automation task works in its own git worktree** on a task branch cut from the current `main` when the task starts and removed when the task completes (kept if it holds uncommitted or unpushed work). The task carries its worktree's absolute path — use that path. A workspace path handed down through an environment variable can be empty in a nested shell, and `cd ""` lands in the shared checkout.
+- **Never edit the shared checkout at the repository root or another task's worktree.** Read other branches by ref from your own worktree (`git diff main...<branch>`); never enter their directories to "fix" something.
+- **Commit on the task branch; do not push unless the task says so.** Landing goes through a pull request. Commit subjects and pull-request text name the work by what it does — no task identifiers, nothing from "No time references".
+- **Raw evidence dies with the worktree.** Logs, scan databases and benchmark output under ignored paths are deleted with it; copy whatever a record cites to the task's evidence directory before completing.
+- `quarry.toml` is machine-local and gitignored — never commit it.
+
 ## Key Schemas
 
 - `src/quarry/schemas.py` — `Scan`, `CandidateFinding`, `FinalFinding`, `EvidencePathElement`, `DeploymentIntent`, `ReVerificationOutcome`, `VerdictDefaults`, `GitDiff`, `ChangedFile`, `ImpactedCodeRegion`, `DiffLabel`, `ScanStatus`, `ArchitectureDoc`, `Subsystem`, `TrustBoundary`, `BuildCommand`, `AgentStep`, `AgentLoopResult`, `ScopeExclusion`, `SubsystemAssignment`, `ChecklistConstraint`/`ChecklistOutcome`/`ChecklistItem` (adversarial checklist verdict), `KBRootIndex`/`KBComponentEntity`/`KBVulnClassNote`/`KBDependencyGraph`/`KBContextProvenance` (knowledge base), `ProductionFileStatus`/`ProductionFileAccounting` (coverage file accounting), etc.

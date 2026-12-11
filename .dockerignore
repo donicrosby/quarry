@@ -1,11 +1,8 @@
 # Keep the build context small → faster uploads, better layer caching.
-.git
-.github
-.venv
-.quarry
-.ruff_cache
-.pytest_cache
-.mypy_cache
+# The image copies only the tracked build inputs (pyproject.toml, uv.lock, README.md,
+# src, prompts); root dotfiles and dot-directories never are (VCS metadata, local
+# config and secrets, caches, scratch trees).
+.*
 **/__pycache__
 **/*.pyc
 # Tests, fixtures, and example vuln apps are not needed in the runtime image.
@@ -14,14 +11,7 @@ examples
 # Local/dev artefacts and docs that don't belong in the image.
 docker-compose*.yml
 Dockerfile
-.dockerignore
-.env
-.env.*
 *.md
 !README.md
-.pre-commit-config.yaml
 Taskfile.yml
 scripts
-.idea
-.vscode
-.DS_Store
