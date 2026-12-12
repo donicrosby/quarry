@@ -9,7 +9,7 @@ Quarry hunts twenty-one vulnerability classes, and every one of them is a web or
 - A new `VulnerabilityClass` member, `memory_safety`, selectable anywhere a class is: profiles, focus, scope exclusions, the benchmark inventory.
 - Hunting: a memory-safety hunt template for C and C++ targets, and a hunt fan-out that emits `memory_safety` tasks like any other class.
 - Recon and evidence: a repository whose primary language is C or C++ is a first-class target; a memory-safety candidate's evidence path points at source lines.
-- Validation and calibration: a memory-safety candidate is `needs_proof` unless a crash proves it; severity defaults for the class.
+- Validation and calibration: a memory-safety candidate is `needs_proof` unless a crash proves it; the class inherits the existing fail-safe severity posture (raw severity retained while unproven, no new per-class default).
 - `quarry benchmark inventory` reports the class as huntable (it has a template) and not benchmarkable until a ground-truth fixture exists.
 
 ## Capabilities
@@ -20,7 +20,7 @@ Quarry hunts twenty-one vulnerability classes, and every one of them is a web or
 
 ### Modified Capabilities
 
-None by this proposal. The planner moves an ADDED block into an existing capability (`vuln-class-focus`, `hunt-stage`, `recon-and-architecture`) where that capability already owns the behavior, and names the requirement it extends.
+`vuln-class-focus` gains an ADDED "memory_safety vulnerability class" requirement (the selection/focus/exclusion contract), matching the established per-class pattern of `tempfile_race` and `terminal_escape`. The class identity, systems-language evidence contract and crash-gated proof posture stay in `memory-safety-findings`; they cite `hunt-stage` › "Every vulnerability class is huntable" and `adversarial-validation` › "Four-way verdict" rather than restating them.
 
 ## Non-goals
 
@@ -33,4 +33,4 @@ None by this proposal. The planner moves an ADDED block into an existing capabil
 
 - **Schema**: one additive enum member. A scan that records the class does not load on a build without it.
 - **Tests**: anything that counts classes or templates is derived from the enum where it can be; a test that hard-codes a count is updated with the class.
-- **Cost**: a scan that does not select the class behaves exactly as today.
+- **Cost**: a scan whose resolved focus excludes the class behaves exactly as today. Adding the member places it in the default all-classes focus (as `tempfile_race`/`terminal_escape` did), so a default scan gains the class and its hunter cost.

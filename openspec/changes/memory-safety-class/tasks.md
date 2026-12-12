@@ -2,23 +2,23 @@
 
 ## 1. Author and verify the spec
 
-- [ ] 1.1 Flesh out this change against the tree: re-verify every line the design cites, settle each decision and each open question, and expand the deltas — proof: the files in this change directory, each cited symbol present in `src/` or `tests/`
-- [ ] 1.2 `npx -y @fission-ai/openspec@2.2.0 validate memory-safety-class --strict` reports the change valid with no `✗` — proof: the validator's output line for this change
-- [ ] 1.3 `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the gate's output on the authored tree
-- [ ] 1.4 Prove the fold in a scratch copy outside the worktree: archive this change with the pinned CLI, then `validate --specs --strict` clean; each new requirement appears exactly once and nothing else changed — proof: the recorded scratch-fold output
+- [x] 1.1 Flesh out this change against the tree: re-verify every line the design cites, settle each decision and each open question, and expand the deltas — proof: the files in this change directory, each cited symbol present in `src/` or `tests/`
+- [x] 1.2 Validate this change with the pinned CLI (the `VERSION` line of `scripts/openspec-validate.sh`): `validate memory-safety-class --strict` reports the change valid with no `✗` and no `would refuse` — proof: the validator's output line for this change
+- [x] 1.3 `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the gate's output on the authored tree
+- [x] 1.4 Prove the fold in a scratch copy outside the worktree: archive this change with the pinned CLI, then `validate --specs --strict` clean; each new requirement appears exactly once and nothing else changed — proof: the recorded scratch-fold output
 
 ## 2. Build
 
-- [ ] 2.1 Add the `memory_safety` member and make it selectable in profiles, focus and scope exclusions — proof: the config and focus unit tests for the new member
-- [ ] 2.2 Write the memory-safety hunt template and show that the fan-out emits a `memory_safety` task that renders it — proof: a fan-out test and a rendered-prompt test
-- [ ] 2.3 Make a C or C++ repository a first-class target: recon runs, and a candidate's evidence path points at source lines — proof: an integration test over a small systems-language fixture
-- [ ] 2.4 Keep a memory-safety candidate `needs_proof` until a crash proves it, with severity defaults for the class — proof: validation and calibration unit tests
-- [ ] 2.5 Report the class in `quarry benchmark inventory` as huntable and not benchmarkable — proof: the inventory unit test
+- [ ] 2.1 Add the `memory_safety` member to `VulnerabilityClass` and make it selectable in focus, profiles and scope exclusions (`vuln_class` kind); update the explicit class rosters and any exhaustive match — proof: `tests/unit/test_panel_config.py` (focus `memory_safety`, listed in valid classes), `tests/unit/test_scope_exclusions.py` (a `vuln_class` exclusion drops it), and the updated rosters in `tests/unit/test_benchmark_inventory.py` and `tests/unit/test_resolve_prompts.py`; `uv run pyright` clean on any exhaustive `match`
+- [ ] 2.2 Write `prompts/hunt/memory_safety.1.0.0.j2` (C/C++ source-to-sink memory-safety guidance, attribution header if adapted) and show the fan-out emits a `memory_safety` task that renders it rather than the generic fallback — proof: `tests/unit/test_emit_agent_tasks.py` (a `memory_safety` task per scope) and `tests/unit/test_hunt_template_routing.py` / `tests/unit/test_hunt_prompt.py` (renders the dedicated template); add the class to the `tests/unit/test_resolve_prompts.py` roster
+- [ ] 2.3 Make a C or C++ repository a first-class target: recon yields an `ArchitectureDoc` and `memory_safety` tasks, and a candidate's evidence path points at source lines — proof: a new integration test over a small C fixture (a `tmp_path` C repo with a `Makefile`), extending the pattern of `tests/integration/test_recon_workflow.py` and `tests/unit/test_recon_build_commands.py`
+- [ ] 2.4 Keep a memory-safety candidate `needs_proof` until a crash proves it, inheriting the existing severity posture (raw severity retained; no new per-class default) — proof: `tests/unit/test_validate_activity.py` / `tests/unit/test_validation_activity.py` (a static-only `memory_safety` candidate is retained `needs_proof` even when the validator returns `validated`; a demonstrated crash promotes) and `tests/unit/test_calibrate_hard_caps.py` (the `static-only-no-critical` cap)
+- [ ] 2.5 Report the class in `quarry benchmark inventory` as huntable and not benchmarkable — proof: `tests/unit/test_benchmark_inventory.py` asserts the `memory_safety` row has `hunt_template=True` and `benchmarkable=False` until a ground-truth fixture exists
 
 ## 3. Verify
 
-- [ ] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run
-- [ ] 3.2 Gate battery green on the branch: lint, format, strict types, the full test suite, `bash scripts/openspec-validate.sh` — proof: the recorded output
+- [ ] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run (template-routing falls back to generic before 2.2; promotion test promotes on static reading before 2.4; inventory roster/count fails before 2.1/2.5)
+- [ ] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run python scripts/prompt_lint.py src` (a prompt is touched), `uv run pyright`, `uvx --from 'vulture==2.16' vulture src ci/vulture_allowlist.py --min-confidence 60`, the pytest shards, and `bash scripts/openspec-validate.sh` — proof: the recorded output
 
 ## 4. Review
 
