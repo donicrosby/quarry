@@ -2,22 +2,70 @@
 
 ## Why
 
-A requested vulnerability class that produces **zero candidates** currently terminates silently. The only backstop is the gapfill stage, which relies on a model *proposing* the gap as a free-form investigation — and in scan run `ebdafaba` (2026-09-15, vulnerable-fastapi, focus `[secrets, idor, command_injection, ssrf]`) the ssrf class received zero hunt candidates and gapfill never re-queued it, yielding a silent class miss on a known ground-truth sink.
+A requested class that produces zero candidates terminates silently. Gapfill —
+the only recovery edge inside the loop — emits what a model proposes; in scan
+`ebdafaba` (vulnerable-fastapi, focus secrets / idor / command_injection / ssrf)
+ssrf received no hunt candidates and gapfill never re-queued it.
+`class-neutral-gap-rehunt` re-hunts class gaps inside the loop; this change is
+the backstop after it: a requested class still at zero that no mechanism handled
+gets one forced pass, and a class the pass cannot cover is marked honestly.
 
-Class coverage must be guaranteed by the workflow, not by a model roll. This is the same structural lesson as the secrets sweep and the degenerate-debater schema gate: no single model decision may decide whether a requested class was searched at all.
+The report prints "Full coverage: no items were skipped." whenever
+`skipped_items` is empty — a claim keyed on per-task rows, not per-class state
+(exercised: requested `[secrets, ssrf]`, completed `[secrets]`, empty rows
+renders "Full coverage"). A requested class with no tasks produces no row at
+all. Class coverage must be guaranteed by the workflow, not by a model roll or
+the incidental shape of per-task rows.
 
 ## What Changes
 
-- After the final hunt round (including gapfill), the workflow computes per-requested-class candidate counts from the coverage ledger.
-- Any requested class with **zero** candidates triggers a deterministic forced hunt pass for that class: a fresh hunt task scoped to the class with its prompt template, bounded rounds (configurable, default 1), tagged `forced_class_hunt` in provenance.
-- The forced pass runs *before* validation begins, so its candidates flow through the normal validate/dedup/promotion pipeline.
-- A `class_coverage_floor` event is recorded per forced class (class, round count, candidates produced) in the scan manifest.
-- If the forced pass still yields zero candidates, the scan completes normally but the report marks the class `coverage: forced_hunt_exhausted` rather than silently absent.
+- After the coverage loop stops for any reason but budget, the workflow reads
+  the shared per-class computation `class_coverage_state` (defined in
+  `openspec/changes/class-neutral-gap-rehunt/design.md`, §The shared
+  computation; built by that change) and forces one bounded class-scoped hunt
+  pass for every requested class with zero candidates that no mechanism already
+  handled.
+- The forced pass is one extra round through the existing per-round path
+  (`_run_round`): its candidates take the round's normal dedup and validation.
+  Validation runs inside every round today, so the September placement "before
+  validation begins" matches nothing and is replaced by this round shape.
+- Forced tasks carry the new `AgentTask.source` value `forced-class-hunt`,
+  class-wide scope `"."`, and a deterministic id; they are persisted before the
+  forced round hunts them. Each requested class is forced at most once per scan;
+  a class the re-hunt mechanism already handled is never forced.
+- A `class_coverage_floor` event records the decision per zero-candidate class
+  (class, task id, outcome, candidates after, forced rounds).
+- Honest accounting: every requested class still at zero candidates gets a
+  class-level row in the ledger's `skipped_items` with a reason naming what
+  happened (`forced_hunt_exhausted`, `class_rehunt_exhausted`,
+  `forced_hunt_skipped_budget`, `excluded_by_scope`, `terminal_uncovered`). The
+  existing report template renders these rows; the coverage section can never
+  read "Full coverage" while a requested class went unhunted.
+- A knob `forced_class_hunt_max_rounds` (default 1) bounds the forced rounds; a
+  failed forced hunt may retry the same task within the knob, never beyond it.
 
 ## Impact
 
-- **Specs**: `coverage-ledger-and-gapfill` (ADDED requirement), `hunt-stage` (ADDED requirement for forced pass semantics).
-- **Code**: `src/quarry_workflows/run_scan.py` (post-hunt coverage check + forced spawn), possibly `src/quarry_activities/hunt.py` (class-scoped task constructor).
-- **Provenance**: new event type `class_coverage_floor`; manifests grow one field.
-- **Cost**: bounded — forced pass only fires on zero-candidate classes, default 1 round. Worst case adds one hunt round per missed class.
-- **Non-goals**: per-class candidate *quality* (validation's job); classes not in the scan focus (only requested classes get the floor); deterministic sink sweeps (a complementary, per-class technique — this change is class-neutral).
+- **Specs**: `coverage-ledger-and-gapfill` (ADDED: "Zero-candidate class floor"),
+  `hunt-stage` (ADDED: "Class-scoped forced hunt pass"). No existing requirement
+  is modified: the floor is not a gapfill emission (it fires after the loop with
+  its own source), so "Gapfill re-queues under-covered cells" is untouched, and
+  terminal cells are respected, not overridden ("Tier-aware coverage threshold
+  with terminal uncovered state").
+- **Code**: `src/quarry_workflows/coverage_loop.py` (pure forced-task builder +
+  accounting helper), `src/quarry_workflows/run_scan.py` (post-loop decision,
+  forced round, events), `src/quarry_workflows/coverage_stage.py` (class-level
+  skipped rows in `record_coverage`), `src/quarry/schemas.py` (the new `source`
+  literal value), `src/quarry/panel_config.py` + `src/quarry_server/routers/scans.py`
+  (the knob). Persistence needs no migration (`AgentTaskRecord.source` is a
+  string column); the hunt panel resolves by role, not source.
+- **Cost**: at most one forced task per requested class per scan, and only for
+  classes the re-hunt never handled — together with `class-neutral-gap-rehunt`,
+  at most one extra hunt task per requested class per scan in total (≤ 21 for
+  the full enum), within at most `forced_class_hunt_max_rounds` extra rounds
+  (default 1).
+- **Non-goals**: per-class candidate quality (validation's job); classes outside
+  the scan focus; per-class sink sweeps; changing the gapfill round cap or yield
+  bar; the streaming re-architecture of the round loop (the separate
+  `codebase-cruft-purge` change queued behind this lane); any dependency change.
+  The in-loop class re-hunt belongs to `class-neutral-gap-rehunt`, not here.

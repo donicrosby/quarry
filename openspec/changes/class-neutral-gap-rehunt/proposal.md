@@ -2,21 +2,64 @@
 
 ## Why
 
-Gapfill currently routes *all* under-coverage recovery through free-form model-proposed investigations ("explore module X"). That works for module coverage, but a class-shaped gap — a requested vulnerability class with thin or zero signal — is only recoverable if the model happens to notice and correctly phrase it, and it has repeatedly not done so (run `ebdafaba`: ssrf never re-queued).
+Gapfill emits only what a model wrote: hunter self-reported gaps and the gapfill
+agent's proposed gaps (`gapfill_impl`). Its comment is explicit — "We do NOT
+force a synthetic floor of re-hunts per class". A class-shaped gap — a requested
+class with zero candidates, or whose candidates all died without a survivor — is
+recoverable only if the model notices and correctly phrases it. In scan
+`ebdafaba` (vulnerable-fastapi, focus secrets / idor / command_injection / ssrf)
+ssrf received no hunt candidates and gapfill never re-queued it.
 
-Class gaps should be first-class, computable from the ledger, and recoverable by re-queueing the class's own hunt round rather than hoping a model writes the right free-text investigation.
+The tree has deterministic sweeps for a few classes and a tier-aware ledger with
+terminal cells, but nothing computes a gap per requested class:
+`compute_cell_coverage` creates cells only for hunted tasks, and
+`loop_stop_reason` has no class-state input. Class recovery still rests on one
+model roll. This change makes class gaps first-class: computed from the scan's
+own candidate state, resolved by a class-scoped re-hunt ahead of free-form
+investigations.
 
 ## What Changes
 
-- Gapfill computes **class-shaped gaps** deterministically from the coverage ledger: requested class with zero candidates, or candidates all refuted/dropped with no survivors (class effectively unexamined at promotion time).
-- A class gap resolves to a **class-scoped re-hunt** (the class's prompt template, bounded rounds) instead of — or ahead of — free-form investigation proposals.
-- Free-form exploratory investigations remain for module/coverage gaps that are not class-shaped; the ledger distinguishes the two gap kinds.
-- Ordering: class re-hunts run before free-form investigations within a gapfill round, since class gaps are directly actionable and cheaper to scope.
-- Interplay with `class-coverage-floor`: the floor guarantees a first forced pass for zero-candidate classes; this change makes gapfill's *subsequent* recovery class-aware too. If the floor lands first, gapfill consumes its results; the two are complementary, and this change does not depend on the floor.
+- A pure helper `class_coverage_state` beside the existing helpers in
+  `src/quarry_workflows/coverage_loop.py` computes, per requested class, the
+  candidate count (before validation verdicts and before tier discounting) and
+  the surviving count (final findings plus needs-proof retentions). This is the
+  one computation both this change and `class-coverage-floor` read; its
+  definition lives in this change's `design.md`.
+- At the GAPFILL edge the workflow derives class gaps (zero candidates, or no
+  surviving candidate) and passes them to the gapfill activity, which emits one
+  class-scoped re-hunt task per class gap — deterministically, ahead of
+  hunter-reported, model-proposed, and exploratory investigations, at most once
+  per requested class per scan.
+- Re-hunt tasks carry `source="gapfill"`, class-wide scope `"."`, and a
+  deterministic id; they pass `dedup_new_tasks`, the terminal-cell filter, and
+  the next round's hunt / validation like any gapfill task.
+- A `gapfill.class_rehunt` event records each emitted re-hunt (class, task id,
+  gap kind). Module/file gaps keep model-proposed and exploratory investigations.
+- The sibling change `class-coverage-floor` consumes the same computation after
+  the loop stops: a requested class still at zero candidates that this mechanism
+  never handled gets one forced pass there. A class this change re-hunted is not
+  forced again. The two changes land together.
 
 ## Impact
 
-- **Specs**: `coverage-ledger-and-gapfill` (ADDED requirements; MODIFIED none — gap kinds extend the ledger), `hunt-stage` (ADDED requirement for class re-hunt task construction, shared shape with the floor's forced pass).
-- **Code**: `src/quarry_activities/gapfill.py` (gap classification + class re-hunt queueing), coverage ledger gains a gap-kind field.
-- **Cost**: bounded by existing gapfill round limits; class re-hunts replace some free-form investigations rather than adding budget.
-- **Non-goals**: per-class sink sweeps (deterministic detection aids); changing the gapfill round cap; making free-form investigations smarter.
+- **Specs**: `coverage-ledger-and-gapfill` (ADDED: "Gapfill distinguishes class
+  gaps from module gaps"), `hunt-stage` (ADDED: "Gapfill-triggered class
+  re-hunt"). No existing requirement is modified: re-hunts are gapfill emissions
+  with `source="gapfill"`, so "Gapfill re-queues under-covered cells" holds
+  unchanged, and the terminal-cell filter of "Tier-aware coverage threshold with
+  terminal uncovered state" is respected, not overridden.
+- **Code**: `src/quarry_workflows/coverage_loop.py` (pure helpers),
+  `src/quarry_activities/gapfill.py` (class-gap input + deterministic emission),
+  `src/quarry_workflows/run_scan.py` (minimal wiring at the GAPFILL edge: compute
+  state, pass class gaps, append events). No source literal change here — re-hunt
+  tasks reuse `source="gapfill"`.
+- **Cost**: at most one re-hunt task per requested class per scan (≤ 21 for the
+  full enum), hunted inside existing loop rounds — no extra rounds, no change to
+  the gapfill round cap or the yield bar.
+- **Non-goals**: per-class sink sweeps (the deterministic sweeps stay as they
+  are); changing the gapfill round cap or yield bar; the streaming
+  re-architecture of the round loop (the separate `codebase-cruft-purge` change
+  queued behind this lane); making free-form investigations smarter; any
+  dependency change. The forced post-loop pass and the honest zero-candidate
+  marking belong to `class-coverage-floor`, not here.

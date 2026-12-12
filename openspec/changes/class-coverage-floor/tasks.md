@@ -1,21 +1,29 @@
 # Tasks: class-coverage-floor
 
-## 1. Spec delta
-- [ ] 1.1 Add spec deltas under `specs/coverage-ledger-and-gapfill/spec.md` and `specs/hunt-stage/spec.md`
-- [ ] 1.2 `openspec validate class-coverage-floor --strict` passes
+- Implementation order: builds after `class-neutral-gap-rehunt`; the shared
+  computation's only build site is that change's task 3.2, cited below. Both
+  land together.
 
-## 2. Implementation
-- [ ] 2.1 Coverage check: after final hunt round, compute per-requested-class candidate counts from ledger (RED: test with a scan fixture where a focus class has zero candidates)
-- [ ] 2.2 Forced hunt pass: construct class-scoped hunt task, bounded rounds (default 1, config key), provenance tag `forced_class_hunt` (RED→GREEN)
-- [ ] 2.3 Wire forced pass into workflow before validation stage; candidates enter normal pipeline (RED→GREEN)
-- [ ] 2.4 Emit `class_coverage_floor` event into scan manifest per forced class (RED→GREEN)
-- [ ] 2.5 Report marks `coverage: forced_hunt_exhausted` for classes still at zero after forced pass (RED→GREEN)
+## 1. Author
+- [x] 1.1 Author the two deltas (`specs/coverage-ledger-and-gapfill/spec.md`, `specs/hunt-stage/spec.md`), `proposal.md`, and `design.md` citing the shared computation by path — proof: the files in this change directory; requirement headers match the deltas; every cited existing symbol verified against `src/`.
 
-## 3. Verification
-- [ ] 3.1 Unit tests green (new + regression), ruff/pyright clean
-- [ ] 3.2 Integration: scan fixture with a hobbled hunt model for one class → forced pass fires, event recorded
-- [ ] 3.3 No forced pass when all focus classes have ≥1 candidate (no cost regression on the happy path)
+## 2. Verify the spec
+- [x] 2.1 `npx -y @fission-ai/openspec@2.2.0 validate class-coverage-floor --strict` reports the change valid with no `✗` — proof: the validator's own output line for this change.
+- [x] 2.2 `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the gate's output on the authored tree.
+- [x] 2.3 Prove the fold in a scratch copy outside the worktree: archive `class-neutral-gap-rehunt` then this change with the pinned CLI (clock pinned to UTC), then `validate --specs --strict` clean; each new requirement appears exactly once and nothing else changed — proof: the recorded scratch-fold output (shared with `class-neutral-gap-rehunt` task 2.3).
 
-## 4. Landing
-- [ ] 4.1 Conventional commit, push, CI green
-- [ ] 4.2 `openspec archive class-coverage-floor --yes`
+## 3. Build
+- [ ] 3.1 Characterization test `tests/integration/test_iterative_coverage_loop.py::test_zero_class_no_floor_today_characterization`: a scan whose requested class ends at zero candidates completes with no forced task, no `class_coverage_floor` event, and a coverage section that prints "Full coverage" when skipped rows are empty — proof: `env -u UV_PROJECT_ENVIRONMENT uv run pytest tests/integration/test_iterative_coverage_loop.py -k characterization` passes before the change and fails once tasks 3.5–3.6 land (the red proof), then is inverted.
+- [ ] 3.2 Consume the shared computation: the floor trigger reads `class_coverage_state` built in `class-neutral-gap-rehunt` task 3.2 (`candidate_count == 0` projection) — proof: `git grep -n 'def class_coverage_state' src/` returns exactly one definition; `tests/unit/test_coverage_loop.py::test_forced_floor_reads_zero_candidate_projection` green. No second implementation.
+- [ ] 3.3 Implement `forced_class_hunt_gaps` (decision order: excluded → re-hunted → terminal class-wide cell → force) and `build_forced_class_hunt_tasks` (deterministic id `sha256("forced-class-hunt|<scan_id>|<class>")[:32]`, `scope="."`, `source="forced-class-hunt"`, `task_name`, `created_at` passed in) in `src/quarry_workflows/coverage_loop.py` — proof: `tests/unit/test_coverage_loop.py::test_forced_gaps_skip_excluded_rehunted_terminal`, `::test_forced_task_shape_and_deterministic_id`, `::test_forced_once_per_scan` green.
+- [ ] 3.4 Add the knob `forced_class_hunt_max_rounds` (default 1) to `RunScanInput`, `ScanDefaultsConfig` (`src/quarry/panel_config.py`), and the API resolution (`src/quarry_server/routers/scans.py`) — proof: the config/API unit tests naming `forced_class_hunt_max_rounds` green (default and override).
+- [ ] 3.5 Wire the post-loop floor in `src/quarry_workflows/run_scan.py`: decide on non-budget stops (including a loop that never ran), persist forced tasks before the forced round, run the forced round through `_run_round`, retry failed forced hunts within the knob, append `class_coverage_floor` events — proof: `tests/integration/test_iterative_coverage_loop.py::test_floor_fires_after_convergence`, `::test_floor_fires_at_round_cap`, `::test_floor_skipped_on_budget`, `::test_floor_not_fired_when_all_classes_covered`, `::test_floor_retry_within_knob`, `::test_floor_resume_no_duplicate_forcing`, `::test_forced_round_replays_deterministically` green.
+- [ ] 3.6 Honest accounting: `class_coverage_skipped_records` helper + `record_coverage` wiring (`src/quarry_workflows/coverage_stage.py`) + report rendering — proof: `tests/unit/test_coverage_activity.py::test_class_level_skipped_rows_for_zero_classes`, `tests/golden/test_coverage_report.py` stays green, and a report test asserting the reason tokens render under `### Skipped coverage` and "Full coverage" is absent while a requested class is at zero.
+- [ ] 3.7 Extend the `AgentTask.source` literal with `forced-class-hunt` (`src/quarry/schemas.py`) — proof: `tests/unit/test_coverage_activity.py::test_forced_source_round_trips_persistence` (save/load via `QuarryRepository`) and `::test_forced_source_not_gapfill_hunted` (`compute_cell_coverage`) green; no migration needed (string column).
+
+## 4. Review
+- [ ] 4.1 Independent review of the spec passes
+- [ ] 4.2 Independent review of the build passes
+
+## 5. Archive
+- [ ] 5.1 Archive through the CLI: `npx -y @fission-ai/openspec@2.2.0 validate class-coverage-floor --strict` then `archive class-coverage-floor --yes` — proof: the CLI's `Change 'class-coverage-floor' archived as …` line and `openspec: OK` after (performed by the landing, which ticks the review boxes once both verdicts are PASS).
