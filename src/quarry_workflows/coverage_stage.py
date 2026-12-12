@@ -17,6 +17,7 @@ Design reference: openspec/changes/codebase-cruft-purge/tasks.md §5.3.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -124,14 +125,21 @@ def skipped_task_records(
     finals: list[FinalFinding],
     *,
     _promoted_classes: set[VulnerabilityClass] | None = None,
+    hunted_task_ids: set[str] | None = None,
 ) -> list[dict[str, str]]:
     """Coverage-ledger skipped rows: distinguish hunt failure from promotion failure.
 
     A task is only "no finding from hunt agent" when no candidate of its class
-    ever existed. When candidates existed but none made it to final, the honest
-    reason is "candidate not promoted" — blaming the hunter hides validation
-    and dynamic-probe defects (the 2caa3abc lesson: ledger said "no finding"
-    while three high-confidence candidates sat in needs_proof/rejected).
+    ever existed AND its hunt round ran. When candidates existed but none made
+    it to final, the honest reason is "candidate not promoted" — blaming the
+    hunter hides validation and dynamic-probe defects (the 2caa3abc lesson:
+    ledger said "no finding" while three high-confidence candidates sat in
+    needs_proof/rejected). When the task's round never ran (a re-hunt minted at
+    the loop's last edge, or a forced task persisted but not hunted), the row
+    names that instead of claiming the hunt ran.
+
+    *hunted_task_ids* is the resume-stable set of tasks whose hunt round ran;
+    ``None`` keeps the pre-class-coverage behaviour for direct callers.
     """
     promoted_classes = _promoted_classes
     if promoted_classes is None:
@@ -153,6 +161,15 @@ def skipped_task_records(
                     "reason": "candidate not promoted",
                 }
             )
+        elif hunted_task_ids is not None and str(getattr(t, "id", "")) not in hunted_task_ids:
+            records.append(
+                {
+                    "task_id": str(getattr(t, "id", "")),
+                    "vuln_class": task_class.value,
+                    "scope": str(getattr(t, "scope", "") or ""),
+                    "reason": "task not hunted",
+                }
+            )
         else:
             records.append(
                 {
@@ -165,6 +182,37 @@ def skipped_task_records(
     return records
 
 
+def class_coverage_skipped_records(
+    requested_classes: Iterable[VulnerabilityClass],
+    outcomes: Mapping[str, str],
+) -> list[dict[str, str]]:
+    """Class-level skipped rows for requested classes the floor could not cover.
+
+    One row per requested class whose floor outcome is not ``covered`` —
+    ``outcomes`` is the ``class_coverage_floor`` decision map (class value ->
+    outcome token, the same vocabulary as the event). The row renders under
+    ``### Skipped coverage`` with the class value in the Class column and the
+    token as the reason; a covered class gets no row. A requested class that
+    went unhunted always reaches zero candidates, so this per-class accounting
+    is what keeps the report's "Full coverage" branch from firing while a
+    requested class went unevaluated.
+    """
+    rows: list[dict[str, str]] = []
+    for vuln_class in requested_classes:
+        outcome = outcomes.get(vuln_class.value)
+        if outcome is None or outcome == "covered":
+            continue
+        rows.append(
+            {
+                "scope_unit_id": "",
+                "vuln_class": vuln_class.value,
+                "reason": outcome,
+                "recommended_next_task": f"Run a focused {vuln_class.value} hunt manually.",
+            }
+        )
+    return rows
+
+
 async def record_coverage(
     retry_policy: RetryPolicy,
     scan_input: RunScanInput,
@@ -173,13 +221,34 @@ async def record_coverage(
     candidate_findings: list[CandidateFinding],
     final_findings: list[FinalFinding],
     artifact_root: str,
+    *,
+    class_coverage_outcomes: Mapping[str, str] | None = None,
+    hunted_task_ids: set[str] | None = None,
 ) -> str:
-    """Build and persist the coverage ledger over AgentTasks, returning JSON."""
+    """Build and persist the coverage ledger over AgentTasks, returning JSON.
+
+    *class_coverage_outcomes* is the post-loop floor's per-class decision map:
+    each requested class it could not cover gets a class-level row (the reason
+    token), so the report can never claim "Full coverage" while a requested
+    class went unhunted. *hunted_task_ids* lets the per-task rows label a
+    never-hunted task honestly instead of blaming the hunter. Both default to
+    ``None``, preserving the existing behaviour for direct callers.
+    """
     requested = tuple(vc.value for vc in scan.profile.vuln_classes)
     completed_classes = tuple(sorted({f.vuln_class.value for f in final_findings}))
     # Skipped rows distinguish hunt failure from promotion failure — blaming
     # the hunter for candidates that died in validation hides those defects.
-    skipped = skipped_task_records(agent_tasks, candidate_findings, final_findings)
+    skipped = skipped_task_records(
+        agent_tasks,
+        candidate_findings,
+        final_findings,
+        hunted_task_ids=hunted_task_ids,
+    )
+    if class_coverage_outcomes:
+        skipped = [
+            *skipped,
+            *class_coverage_skipped_records(scan.profile.vuln_classes, class_coverage_outcomes),
+        ]
     # versioned-handoff-artifacts: stamp the ledger from durable scan metadata.
     scan_ordinal_value = scan.metadata.get("scan_ordinal")
     scan_ordinal = (

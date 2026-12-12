@@ -126,6 +126,7 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
             recon_max_iterations=quarry_config.scan_defaults.recon_max_iterations,
             dedup_max_iterations=quarry_config.scan_defaults.dedup_max_iterations,
             max_coverage_rounds=quarry_config.scan_defaults.max_coverage_rounds,
+            forced_class_hunt_max_rounds=(quarry_config.scan_defaults.forced_class_hunt_max_rounds),
             coverage_yield_threshold=quarry_config.scan_defaults.coverage_yield_threshold,
             exploratory_injection_fraction=quarry_config.scan_defaults.exploratory_injection_fraction,
             scan_seed=_resolve_scan_seed(pinned=quarry_config.scan_defaults.seed, scan_id=scan_id),

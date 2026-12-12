@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from math import ceil
+from typing import NamedTuple
 
 from quarry.schemas import (
     AgentTask,
@@ -356,9 +357,15 @@ def class_rehunt_task_id(scan_id: str, vuln_class: VulnerabilityClass) -> str:
     """The deterministic id of a class-gap re-hunt task for *vuln_class*.
 
     One definition serves both the emission (``gapfill_impl``) and the
-    once-per-scan guard (``class_rehunt_gaps``), so the two can never drift.
+    once-per-scan guards (``class_rehunt_gaps`` and the floor's hunted-vs-minted
+    test), so the two can never drift.
     """
     return sha256(f"class-rehunt|{scan_id}|{vuln_class.value}".encode()).hexdigest()[:32]
+
+
+def forced_class_hunt_task_id(scan_id: str, vuln_class: VulnerabilityClass) -> str:
+    """The deterministic id of a post-loop forced hunt task for *vuln_class*."""
+    return sha256(f"forced-class-hunt|{scan_id}|{vuln_class.value}".encode()).hexdigest()[:32]
 
 
 def class_rehunt_gaps(
@@ -372,10 +379,13 @@ def class_rehunt_gaps(
 
     Excludes classes a mechanism already handled: a re-hunt task with the
     deterministic id already exists (once per class per scan; reads persisted
-    tasks, so it survives resume), a ``vuln_class`` scope exclusion would drop
-    the task at the hunt fan-out, and a class-wide ``(".", C, "gapfill")`` cell
-    already appears among the existing tasks (``dedup_new_tasks`` would drop
-    the emission). The mechanism never emits what dedup would drop.
+    tasks, so it survives resume), a forced-class-hunt task already exists (the
+    floor's extra pass already ran, and the design's bound is at most one extra
+    hunt task per requested class per scan across both mechanisms), a
+    ``vuln_class`` scope exclusion would drop the task at the hunt fan-out, and
+    a class-wide ``(".", C, "gapfill")`` cell already appears among the existing
+    tasks (``dedup_new_tasks`` would drop the emission). The mechanism never
+    emits what dedup would drop.
 
     Returns the classes in requested-class order (deterministic).
     """
@@ -392,7 +402,169 @@ def class_rehunt_gaps(
             continue
         if class_rehunt_task_id(scan_id, vuln_class) in existing_ids:
             continue
+        if forced_class_hunt_task_id(scan_id, vuln_class) in existing_ids:
+            continue
         if (".", vuln_class.value, "gapfill") in existing_cells:
             continue
         gaps.append(vuln_class)
     return gaps
+
+
+def hunted_task_ids(
+    tasks: Iterable[AgentTask],
+    *,
+    executed_ids: Iterable[str],
+    start_round: int | None,
+    last_loop_round: int | None,
+) -> set[str]:
+    """Ids of tasks whose hunt round ran — resume-stable.
+
+    *executed_ids* are the ids hunted by rounds this execution ran. Any other
+    task was hunted in a prior execution exactly when its stamped round sits
+    behind the resume cursor; on a loop-done cursor (``start_round is None``)
+    the last round that ran is read from the persisted round metadata
+    (``last_loop_round``), and a task stamped beyond it never ran. The rules
+    mirror the round-scoped resume path: a task is re-queued exactly when
+    ``round_index >= start_round`` on a round cursor, never on a loop-done one.
+    """
+    hunted = set(executed_ids)
+    for task in tasks:
+        if task.id in hunted:
+            continue
+        if start_round is None:
+            if last_loop_round is not None and task.round_index <= last_loop_round:
+                hunted.add(task.id)
+        elif task.round_index < start_round:
+            hunted.add(task.id)
+    return hunted
+
+
+class ForcedClassDecision(NamedTuple):
+    """The post-loop floor's decision for one zero-candidate requested class."""
+
+    vuln_class: VulnerabilityClass
+    action: str  # "force" | "drive" | "skip"
+    reason: str  # outcome token for a skip; "" for force/drive
+    task_id: str | None = None
+
+
+def forced_class_hunt_gaps(
+    state: Iterable[ClassCoverageState],
+    *,
+    scan_id: str,
+    existing_tasks: Iterable[AgentTask],
+    hunted_ids: Iterable[str],
+    terminal_cells: Iterable[tuple[str, VulnerabilityClass]],
+    scope_exclusions: Iterable[ScopeExclusion],
+    stop_reason: str | None,
+    loop_done: bool,
+) -> list[ForcedClassDecision]:
+    """Decide, per zero-candidate requested class, what the post-loop floor does.
+
+    Decision order — intrinsic reasons win over a budget stop:
+
+    1. excluded by a ``vuln_class`` scope exclusion -> ``excluded_by_scope``;
+    2. a re-hunt task for the class exists: hunted -> ``class_rehunt_exhausted``;
+       minted but never hunted -> ``drive`` on a post-loop cursor or
+       ``class_rehunt_unhunted`` on a budget stop / loop-done resume;
+    3. the class-wide ``(".", C)`` cell is terminal -> ``terminal_uncovered``;
+    4. a forced task for the class exists (forced at most once per scan):
+       hunted -> ``forced_hunt_exhausted``; pending -> ``drive`` (the forced
+       round re-hunts it) unless the scan is over budget;
+    5. otherwise -> ``force``, or ``forced_hunt_skipped_budget`` on a budget stop.
+
+    ``loop_done`` is a resume past the loop: nothing is re-queued there, so
+    nothing is driven. Classes with candidates are not decisions at all.
+    """
+    tasks = list(existing_tasks)
+    tasks_by_id = {task.id: task for task in tasks}
+    hunted = set(hunted_ids)
+    excluded = {str(exc.value) for exc in scope_exclusions if exc.kind == "vuln_class"}
+    terminal = set(terminal_cells)
+    budget = stop_reason == "budget"
+    decisions: list[ForcedClassDecision] = []
+    for record in state:
+        vuln_class = record.vuln_class
+        if record.candidate_count != 0:
+            continue
+        if vuln_class.value in excluded:
+            decisions.append(ForcedClassDecision(vuln_class, "skip", "excluded_by_scope"))
+            continue
+        rehunt_id = class_rehunt_task_id(scan_id, vuln_class)
+        if rehunt_id in tasks_by_id:
+            if rehunt_id in hunted:
+                decisions.append(
+                    ForcedClassDecision(vuln_class, "skip", "class_rehunt_exhausted", rehunt_id)
+                )
+            elif budget or loop_done:
+                decisions.append(
+                    ForcedClassDecision(vuln_class, "skip", "class_rehunt_unhunted", rehunt_id)
+                )
+            else:
+                decisions.append(ForcedClassDecision(vuln_class, "drive", "", rehunt_id))
+            continue
+        if (".", vuln_class) in terminal:
+            decisions.append(ForcedClassDecision(vuln_class, "skip", "terminal_uncovered"))
+            continue
+        forced_id = forced_class_hunt_task_id(scan_id, vuln_class)
+        if forced_id in tasks_by_id:
+            if forced_id in hunted or loop_done:
+                decisions.append(
+                    ForcedClassDecision(vuln_class, "skip", "forced_hunt_exhausted", forced_id)
+                )
+            elif budget:
+                decisions.append(
+                    ForcedClassDecision(vuln_class, "skip", "forced_hunt_skipped_budget", forced_id)
+                )
+            else:
+                decisions.append(ForcedClassDecision(vuln_class, "drive", "", forced_id))
+            continue
+        if budget:
+            decisions.append(ForcedClassDecision(vuln_class, "skip", "forced_hunt_skipped_budget"))
+            continue
+        decisions.append(ForcedClassDecision(vuln_class, "force", ""))
+    return decisions
+
+
+def build_forced_class_hunt_tasks(
+    vuln_classes: Iterable[VulnerabilityClass],
+    *,
+    scan_id: str,
+    round_index: int,
+    created_at: datetime,
+) -> list[AgentTask]:
+    """Mint one ``source="forced-class-hunt"`` task per class the floor forces.
+
+    Deterministic ids (``forced-class-hunt|<scan_id>|<class>``) make the
+    once-per-scan guard and replay hold: the same class always yields the same
+    task id. ``created_at`` is passed in — workflow code may not call
+    ``datetime.now()``. No template rendering happens here; ``hunt_impl``
+    renders the class template from ``vuln_class``.
+    """
+    tasks: list[AgentTask] = []
+    seen: set[VulnerabilityClass] = set()
+    for vuln_class in vuln_classes:
+        if vuln_class in seen:
+            continue
+        seen.add(vuln_class)
+        tasks.append(
+            AgentTask(
+                id=forced_class_hunt_task_id(scan_id, vuln_class),
+                scan_id=scan_id,
+                role="hunt",
+                task_name=f"forced-class-hunt-{vuln_class.value}",
+                task_prompt=(
+                    f"Forced class-coverage pass: the scan ended with no {vuln_class.value} "
+                    f"candidate. Hunt the whole repository for {vuln_class.value}: enumerate "
+                    "its sources, sinks, and trust boundaries, then report each candidate "
+                    "you can support with concrete evidence."
+                ),
+                vuln_class=vuln_class,
+                scope=".",
+                source="forced-class-hunt",
+                round_index=round_index,
+                status="pending",
+                created_at=created_at,
+            )
+        )
+    return tasks

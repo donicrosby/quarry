@@ -80,7 +80,11 @@ from quarry_activities.authz_matrix import (
     build_authz_hunt_tasks,
     detect_authz_violations,
 )
-from quarry_activities.coverage import build_coverage_ledger, write_coverage_artifact
+from quarry_activities.coverage import (
+    build_coverage_ledger,
+    compute_cell_coverage,
+    write_coverage_artifact,
+)
 from quarry_activities.inputs import (
     AuthzMatrixActivityInput,
     BuildScanManifestInput,
@@ -154,7 +158,9 @@ from quarry_workflows.candidate_sources import (
     terminal_escape_candidates_from_activity_payload,
 )
 from quarry_workflows.coverage_loop import (
+    ForcedClassDecision,
     build_feedback_tasks,
+    build_forced_class_hunt_tasks,
     cell_key,
     class_coverage_state,
     class_rehunt_gaps,
@@ -162,6 +168,9 @@ from quarry_workflows.coverage_loop import (
     compose_round_tasks,
     dedup_new_tasks,
     exploratory_gap_paths,
+    forced_class_hunt_gaps,
+    forced_class_hunt_task_id,
+    hunted_task_ids,
     loop_stop_reason,
 )
 
@@ -269,10 +278,13 @@ class _RoundOutcome(NamedTuple):
     ``reachable_traces`` and ``call_graph`` are only populated when the round
     actually ran the TRACER stage against at least one pending finding; they
     feed the caller's reachability-feedback edge (build_feedback_tasks).
+    ``failed_task_ids`` names the round's tasks whose hunt activity failed, so
+    the post-loop floor can retry a failed forced hunt within its knob.
     """
 
     reachable_traces: list[Trace]
     call_graph: CallGraph | None
+    failed_task_ids: tuple[str, ...] = ()
 
 
 class _CalibrateOutcome(NamedTuple):
@@ -390,6 +402,12 @@ class RunScanInput(BaseModel):
     # halts sooner on convergence (no new gapfill/feedback tasks) or budget
     # exhaustion. See coverage_loop.loop_stop_reason.
     max_coverage_rounds: int = 3
+    # Bounded post-loop forced pass for a requested class left at zero
+    # candidates (class-coverage-floor): how many forced rounds the floor may
+    # run. Default 1 — exactly one forced round; a failed forced hunt may be
+    # retried while rounds remain. 0 disables the forced round but the floor
+    # still records the class-level gap honestly.
+    forced_class_hunt_max_rounds: int = 1
     # Rising-bar early stop: minimum fraction of cumulative findings a round must
     # add to justify the next one. 0.0 disables the rule. Default 0.0 here (not
     # 0.15) so direct/test construction keeps the historical behaviour; the API
@@ -571,6 +589,10 @@ class RunScanWorkflow:
             await _load_scan(scan_input.db_path, scan_id) if scan_input.resume else None
         )
         completed_stage = _persisted_stage(persisted_scan) if persisted_scan is not None else None
+        # The last round a PRIOR execution ran (persisted every round start).
+        # Only meaningful on a loop-done resume: the class-coverage floor uses
+        # it to tell a re-hunt whose round ran from one minted past the end.
+        resumed_round_index = _persisted_round_index(persisted_scan)
 
         # ── CLONE stage ──────────────────────────────────────────────────────
         # When scanning a remote git URL, clone it into the scan workspace and use
@@ -1037,6 +1059,11 @@ class RunScanWorkflow:
         traced_finding_ids: set[str] = set()
         all_agent_tasks: list[AgentTask] = list(agent_tasks)
         hunted_cells: set[tuple[str | None, str | None, str]] = set()
+        # Ids of tasks whose hunt round ran in THIS execution, and the last
+        # round index that ran here — together with the resume cursor they give
+        # the resume-stable hunted-vs-minted test (coverage_loop.hunted_task_ids).
+        hunted_ids_this_run: set[str] = set()
+        last_loop_round: int | None = None
         # Hoist panel JSON so every round's hunt fan-out (recon-derived tasks
         # in round 0, gapfill/feedback tasks thereafter) shares one binding.
         hunt_panel_json: str | None = panel_json_for_role(scan, "hunt")
@@ -1255,6 +1282,8 @@ class RunScanWorkflow:
             )
 
             hunted_cells.update(cell_key(t) for t in round_tasks)
+            hunted_ids_this_run.update(t.id for t in round_tasks)
+            last_loop_round = round_index
 
             # ── Gapfill edge (coverage-driven, emission only) ───────────────
             # The re-hunt happens next round via the bounded loop below, so
@@ -1480,6 +1509,155 @@ class RunScanWorkflow:
                 break
             round_tasks = next_tasks
 
+        # ── Class-coverage floor (class-coverage-floor) ──────────────────────
+        # After the loop stops, every requested class still at zero candidates
+        # gets one bounded forced hunt pass — or, on a budget stop, an honest
+        # record-only outcome. Intrinsic reasons (an exclusion, an existing
+        # re-hunt, a terminal class-wide cell) win over both. The decision and
+        # the accounting are pure helpers (coverage_loop / coverage_stage); this
+        # block only persists, drives the forced round(s), and appends events.
+        loop_done = start_round == LOOP_DONE
+        hunted_ids = hunted_task_ids(
+            all_agent_tasks,
+            executed_ids=hunted_ids_this_run,
+            start_round=None if loop_done else start_round,
+            last_loop_round=resumed_round_index if loop_done else None,
+        )
+        terminal_cells = {
+            (cell.scope, cell.vuln_class)
+            for cell in compute_cell_coverage(
+                all_agent_tasks,
+                candidate_findings,
+                credibility_enabled=scan_input.credibility_config_json is not None,
+            )
+            if cell.terminal_uncovered
+        }
+        floor_state = [
+            record
+            for record in class_coverage_state(
+                scan.profile.vuln_classes,
+                candidate_findings,
+                final_findings,
+                needs_proof_findings,
+            )
+            if record.candidate_count == 0
+        ]
+        floor_decisions: list[ForcedClassDecision] = []
+        floor_outcomes: dict[str, str] = {}
+        forced_rounds_run = 0
+        if floor_state:
+            floor_decisions = forced_class_hunt_gaps(
+                floor_state,
+                scan_id=scan.id,
+                existing_tasks=all_agent_tasks,
+                hunted_ids=hunted_ids,
+                terminal_cells=terminal_cells,
+                scope_exclusions=scan.profile.scope_exclusions,
+                stop_reason=loop_stop_reason_final,
+                loop_done=loop_done,
+            )
+            forced_round_index = (
+                (last_loop_round + 1)
+                if last_loop_round is not None
+                else ((resumed_round_index + 1) if resumed_round_index is not None else 0)
+            )
+            tasks_by_id = {task.id: task for task in all_agent_tasks}
+            pending: list[AgentTask] = []
+            for decision in floor_decisions:
+                if decision.action == "drive" and decision.task_id is not None:
+                    driven = tasks_by_id.get(decision.task_id)
+                    if driven is not None:
+                        pending.append(driven)
+            force_classes = [
+                decision.vuln_class for decision in floor_decisions if decision.action == "force"
+            ]
+            if force_classes:
+                forced_tasks = build_forced_class_hunt_tasks(
+                    force_classes,
+                    scan_id=scan.id,
+                    round_index=forced_round_index,
+                    created_at=workflow.now(),
+                )
+                for forced_task in forced_tasks:
+                    # ADR-D3: persist before the forced round hunts it.
+                    await _persist_scan_state(
+                        scan_input.db_path,
+                        "save_agent_task",
+                        {"task": _model_json_dict(forced_task)},
+                    )
+                    all_agent_tasks.append(forced_task)
+                    pending.append(forced_task)
+            max_forced_rounds = max(0, scan_input.forced_class_hunt_max_rounds)
+            while pending and forced_rounds_run < max_forced_rounds:
+                forced_round = forced_round_index + forced_rounds_run
+                await _persist_scan_state(
+                    scan_input.db_path,
+                    "update_scan_metadata",
+                    {"scan_id": scan.id, "metadata": {"coverage_round_index": forced_round}},
+                )
+                forced_outcome = await self._run_round(
+                    scan_input,
+                    scan,
+                    repo_path,
+                    artifact_root,
+                    arch_doc,
+                    hunt_panel_json,
+                    kb_root_index_key,
+                    forced_round,
+                    pending,
+                    None,
+                    candidate_findings,
+                    final_findings,
+                    needs_proof_findings,
+                    proof_artifacts,
+                    hunter_gaps,
+                    traced_finding_ids,
+                )
+                forced_rounds_run += 1
+                hunted_ids_this_run.update(task.id for task in pending)
+                hunted_ids.update(task.id for task in pending)
+                # Retry only the hunts that FAILED, within the knob; a forced
+                # hunt that completed (with or without candidates) never reruns.
+                failed = {task.id for task in pending} & set(forced_outcome.failed_task_ids)
+                pending = [task for task in pending if task.id in failed]
+
+            final_state_by_class = {
+                record.vuln_class: record
+                for record in class_coverage_state(
+                    scan.profile.vuln_classes,
+                    candidate_findings,
+                    final_findings,
+                    needs_proof_findings,
+                )
+            }
+            for decision in floor_decisions:
+                record = final_state_by_class[decision.vuln_class]
+                if record.candidate_count > 0:
+                    outcome = "covered"
+                elif decision.action == "drive":
+                    outcome = "class_rehunt_exhausted"
+                elif decision.action == "force":
+                    outcome = "forced_hunt_exhausted"
+                else:
+                    outcome = decision.reason
+                floor_outcomes[decision.vuln_class.value] = outcome
+                if decision.action == "force":
+                    task_id = forced_class_hunt_task_id(scan.id, decision.vuln_class)
+                else:
+                    task_id = decision.task_id or ""
+                await _append_workflow_event(
+                    scan_input.db_path,
+                    scan.id,
+                    "class_coverage_floor",
+                    {
+                        "vuln_class": decision.vuln_class.value,
+                        "task_id": task_id,
+                        "outcome": outcome,
+                        "candidates_after": str(record.candidate_count),
+                        "forced_rounds": str(forced_rounds_run),
+                    },
+                )
+
         # COVERAGE/REPORT report over every task hunted across all rounds.
         agent_tasks = all_agent_tasks
 
@@ -1491,6 +1669,8 @@ class RunScanWorkflow:
             candidate_findings,
             final_findings,
             artifact_root,
+            class_coverage_outcomes=floor_outcomes,
+            hunted_task_ids=hunted_ids,
         )
         # SPEC-D1 (cruft-purge 2.1): COVERAGE is canonical — persist it before
         # advancing to REPORT so a crash between the two resumes past it.
@@ -2184,6 +2364,7 @@ class RunScanWorkflow:
         hunt_new_start = len(candidate_findings)
         needs_proof_new_start = len(needs_proof_findings)
         gaps_new_start = len(hunter_gaps)
+        failed_task_ids: list[str] = []
 
         # ── HUNT stage ───────────────────────────────────────────────────────
         # Focus + exclusion drops happen here in workflow code (deterministic).
@@ -2268,6 +2449,7 @@ class RunScanWorkflow:
             for hunt_task, task_result in zip(runnable_tasks, hunt_results, strict=True):
                 if isinstance(task_result, BaseException):
                     # A hunter failed (timeout, crash); record it and keep the rest.
+                    failed_task_ids.append(hunt_task.id)
                     await _append_workflow_event(
                         scan_input.db_path,
                         scan.id,
@@ -3705,7 +3887,11 @@ class RunScanWorkflow:
                 {"finding_count": str(len(pending_trace))},
             )
 
-        return _RoundOutcome(reachable_traces=reachable_traces, call_graph=call_graph)
+        return _RoundOutcome(
+            reachable_traces=reachable_traces,
+            call_graph=call_graph,
+            failed_task_ids=tuple(failed_task_ids),
+        )
 
     async def _run_fuzz_sweep(
         self,
@@ -4147,8 +4333,16 @@ class RunScanWorkflow:
         candidate_findings: list[CandidateFinding],
         final_findings: list[FinalFinding],
         artifact_root: str,
+        *,
+        class_coverage_outcomes: dict[str, str] | None = None,
+        hunted_task_ids: set[str] | None = None,
     ) -> str:
-        """Build and persist the coverage ledger over AgentTasks, returning JSON."""
+        """Build and persist the coverage ledger over AgentTasks, returning JSON.
+
+        Passes the post-loop floor's per-class outcomes and the resume-stable
+        hunted-task-id set through to ``record_coverage`` so the ledger carries
+        the class-level rows and never labels a never-hunted task as hunted.
+        """
         return await record_coverage(
             self._retry_policy,
             scan_input,
@@ -4157,6 +4351,8 @@ class RunScanWorkflow:
             candidate_findings,
             final_findings,
             artifact_root,
+            class_coverage_outcomes=class_coverage_outcomes,
+            hunted_task_ids=hunted_task_ids,
         )
 
     async def _deliver_integrations(
@@ -4650,6 +4846,19 @@ def _persisted_stage(scan: Scan | None) -> str | None:
         return None
     stage = scan.metadata.get("current_stage")
     return stage if isinstance(stage, str) else None
+
+
+def _persisted_round_index(scan: Scan | None) -> int | None:
+    """The last coverage-loop round a prior execution started (metadata stamp).
+
+    ``None`` when no round was ever recorded. Only the loop-done resume path
+    reads it (``_round_cursor_from_stage`` returns ``LOOP_DONE`` there), where
+    it is the resume-stable replacement for the absent round cursor.
+    """
+    if scan is None:
+        return None
+    value = scan.metadata.get("coverage_round_index")
+    return value if isinstance(value, int) and value >= 0 else None
 
 
 def _stage_completed(current_stage: str | None, stage: str) -> bool:
