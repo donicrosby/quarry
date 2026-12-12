@@ -10,9 +10,9 @@
 
 ## 3. Land the guard
 - Performed by the implementation task that follows the spec review; each box is ticked in the commit that lands its work.
-- [ ] 3.1 Thread the scan's `AuthProfileSet` into `plan_persona_dispatch` (new `auth_profile_set` keyword parameter) and resolve it once in `_exploit_class_chain` from `scan_input.auth_profiles_json` — proof: `test_exploit_chain_threads_the_auth_profile_set` in `tests/unit/test_authz_matrix_dispatch_wiring.py` passes
-- [ ] 3.2 Refuse a non-null explicit `auth_profile` that does not resolve in a configured set, before egress, recording the refusal (`dispatched=False`, reason in `ExploitStep.notes`); a resolvable explicit ref still bypasses selection; an unconfigured set passes through — proof: `test_dangling_explicit_auth_profile_is_refused_before_egress`, `test_resolvable_explicit_auth_profile_still_bypasses_selection`, and `test_unconfigured_auth_profile_set_passes_explicit_ref_through` pass
-- [ ] 3.3 Unit tests green with the guard, the refusal test red without it — proof: `uv run pytest tests/unit/test_authz_matrix_dispatch_wiring.py` passes all 21 tests with the guard; with the `plan_persona_dispatch` guard reverted, `test_dangling_explicit_auth_profile_is_refused_before_egress` fails
+- [x] 3.1 Thread the scan's `AuthProfileSet` into `plan_persona_dispatch` (new `auth_profile_set` keyword parameter) and resolve it once in `_exploit_class_chain` from `scan_input.auth_profiles_json` — proof: `test_exploit_chain_threads_the_auth_profile_set` in `tests/unit/test_authz_matrix_dispatch_wiring.py` passes
+- [x] 3.2 Refuse a non-null explicit `auth_profile` that does not resolve in a configured set, before egress, recording the refusal (`dispatched=False`, reason in `ExploitStep.notes`); a resolvable explicit ref still bypasses selection; an unconfigured set passes through — proof: `test_dangling_explicit_auth_profile_is_refused_before_egress`, `test_resolvable_explicit_auth_profile_still_bypasses_selection`, and `test_unconfigured_auth_profile_set_passes_explicit_ref_through` pass
+- [x] 3.3 Unit tests green with the guard, the refusal test red without it — proof: `uv run pytest tests/unit/test_authz_matrix_dispatch_wiring.py` passes all 21 tests with the guard; with the `plan_persona_dispatch` guard reverted, `test_dangling_explicit_auth_profile_is_refused_before_egress` fails
 
 ## 4. Review
 - The landing ticks these boxes once both reviews pass.
