@@ -206,6 +206,10 @@ def _never_gapfill_activity(
     scan_seed: int | None = None,
     artifact_root: str | None = None,
     kb_root_index_key: str | None = None,
+    exploratory_injection_fraction: float = 0.0,
+    exploratory_gap_paths: list[dict[str, object]] | None = None,
+    replay_mode: bool = False,
+    class_gaps: list[str] | None = None,
 ) -> list[dict[str, object]]:
     return []
 

@@ -262,6 +262,8 @@ def _never_gapfill_activity(
     kb_root_index_key: str | None = None,
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: object = None,
+    replay_mode: bool = False,
+    class_gaps: object = None,
 ) -> list[dict[str, object]]:
     """Never emits anything — forces coverage-loop convergence after round 0."""
     return []

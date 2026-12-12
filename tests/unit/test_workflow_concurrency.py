@@ -949,6 +949,8 @@ def _never_gapfill_activity(
     kb_root_index_key: str | None = None,
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: object = None,
+    replay_mode: bool = False,
+    class_gaps: object = None,
 ) -> list[dict[str, object]]:
     """Never emits tasks — coverage loop converges after round 0."""
     return []
@@ -1167,13 +1169,13 @@ _CAL_CURRENT_SCAN_ID: list[str] = ["cal-fanout"]
 _hunt_call_count: list[int] = [0]
 
 
-def _candidate_payload(finding_id: str, scan_id: str) -> dict[str, object]:
+def _candidate_payload(finding_id: str, scan_id: str, vuln_class: str) -> dict[str, object]:
     """A distinct hunt finding (unique id + sink so dedup never merges them)."""
     return {
         "id": finding_id,
         "scan_id": scan_id,
         "workspace_id": "local",
-        "vuln_class": "command_injection",
+        "vuln_class": vuln_class,
         "title": f"Unsanitized exec {finding_id}",
         "hypothesis": "User input reaches os.exec without sanitization.",
         "affected_component": f"app_{finding_id}.py:73",
@@ -1200,6 +1202,10 @@ def _one_finding_per_task_hunt_activity(
 ) -> dict[str, list[dict[str, object]]]:
     """Emits one distinct finding per hunt task (call N → ``cf-<scan>-N``).
 
+    The finding carries the task's assigned ``vuln_class``, as the real emitter
+    does (``hunt_impl`` stamps every finding with ``task.vuln_class``); the
+    per-class coverage counting reads that attribution.
+
     With ``hunt_max_concurrent=1`` the call order equals the task order, so
     the finding ids map deterministically onto candidate input order.
     """
@@ -1207,8 +1213,10 @@ def _one_finding_per_task_hunt_activity(
         n = _hunt_call_count[0]
         _hunt_call_count[0] += 1
         scan_id = _CAL_CURRENT_SCAN_ID[0]
+    task_dict = cast("dict[str, Any]", task)
+    vuln_class = str(task_dict.get("vuln_class") or "command_injection")
     return {
-        "findings": [_candidate_payload(f"cf-{scan_id}-{n}", scan_id)],
+        "findings": [_candidate_payload(f"cf-{scan_id}-{n}", scan_id, vuln_class)],
         "coverage_gaps": [],
     }
 
