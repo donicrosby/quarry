@@ -38,10 +38,11 @@ class TestBrowserSessionRegistration:
     def test_roles_are_the_live_roles(self) -> None:
         assert set(BROWSER_SESSION_TOOL.roles) == {"live_recon", "exploit", "dynamic_validate"}
 
-    def test_schema_exposes_the_seven_core_actions(self) -> None:
+    def test_schema_exposes_exactly_the_eight_actions(self) -> None:
         schema = BROWSER_SESSION_TOOL.input_schema
-        actions = set(schema["properties"]["action"]["enum"])
-        assert {
+        action_values = schema["properties"]["action"]["enum"]
+        assert len(action_values) == 8
+        assert set(action_values) == {
             "open_url",
             "get_dom",
             "click",
@@ -49,7 +50,8 @@ class TestBrowserSessionRegistration:
             "screenshot",
             "get_cookies",
             "execute_js",
-        } <= actions
+            "stop_har",
+        }
 
     def test_schema_requires_action(self) -> None:
         assert BROWSER_SESSION_TOOL.input_schema["required"] == ["action"]

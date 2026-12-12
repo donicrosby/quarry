@@ -197,6 +197,21 @@ class _FakeResponse:
 
 
 class TestHarRecorderStructuralRedaction:
+    def test_response_content_contains_metadata_without_body_or_text(self) -> None:
+        from quarry_activities.playwright_driver import HarRecorder
+
+        recorder = HarRecorder()
+        recorder.record(
+            _FakeRequest("GET", "http://localhost/page", {"Accept": "text/html"}),
+            _FakeResponse(200, {"Content-Type": "text/html"}),
+        )
+
+        entry = recorder.entries[0]
+        assert entry["response"]["content"] == {"mimeType": "text/html"}
+        stored_json = recorder.to_json_bytes().decode("utf-8")
+        assert '"body"' not in stored_json
+        assert '"text"' not in stored_json
+
     def test_credential_header_values_are_redacted_at_record_time(self) -> None:
         """A HAR entry must never carry a credential-header value (capture boundary)."""
         from quarry_activities.playwright_driver import HarRecorder
@@ -413,6 +428,22 @@ class TestPlaywrightBrowserSession:
         finally:
             session.close()
 
+    def test_post_navigation_assertion_rejects_disallowed_final_url(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session, _context = _fake_session(monkeypatch)
+
+        class _RedirectedPage:
+            url = "http://localhost/start"
+
+            def goto(self, url: str, *, timeout: int) -> None:  # noqa: ARG002
+                self.url = "http://evil.example.com/landing"
+
+        monkeypatch.setattr(session, "_page", _RedirectedPage())
+
+        with pytest.raises(ToolSecurityError):
+            session.navigate("http://localhost/start")
+
     def test_close_terminates_browser(self, login_server: tuple[str, int]) -> None:
         session = _new_session(*login_server)
         browser = session._browser
@@ -592,13 +623,18 @@ class _FakeSyncApi:
         return _Starter(self.playwright)
 
 
-def _fake_session(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> tuple[Any, _FakeContext]:
+def _fake_session(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    allowed_hosts: tuple[str, ...] = ("localhost",),
+    **kwargs: Any,
+) -> tuple[Any, _FakeContext]:
     """Build a PlaywrightBrowserSession backed by the fake sync API."""
     from quarry_activities import playwright_driver as pd
 
     api = _FakeSyncApi()
     monkeypatch.setattr(pd, "_load_sync_api", lambda: api)
-    session = pd.PlaywrightBrowserSession(allowed_hosts=("localhost",), **kwargs)
+    session = pd.PlaywrightBrowserSession(allowed_hosts=allowed_hosts, **kwargs)
     return session, api.playwright.chromium.browser.context
 
 
@@ -645,6 +681,17 @@ class TestGuardWiring:
         guard(route)
         assert route.aborted is True
         assert "http://evil.example.com/beacon" in session.blocked_requests
+
+    def test_empty_allowlist_aborts_a_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch, allowed_hosts=())
+        guard = context.route_handlers[0][1]
+        route = _GuardRoute(_GuardRequest("http://localhost/page", page=object()))
+
+        guard(route)
+
+        assert route.aborted is True
+        assert route.continued is False
+        assert session.blocked_requests == ["http://localhost/page"]
 
     def test_route_guard_continues_an_allowed_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
         session, context = _fake_session(monkeypatch)

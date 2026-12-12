@@ -116,6 +116,18 @@ class _FakeBrowser:
         self.closed = True
 
 
+class _FailingActionBrowser(_FakeBrowser):
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def click(self, selector: str) -> None:  # noqa: ARG002 - action failure fixture
+        raise self.error
+
+    def fill(self, selector: str, value: str) -> None:  # noqa: ARG002 - action failure fixture
+        raise self.error
+
+
 @pytest.fixture(autouse=True)
 def reset_sessions() -> Iterator[None]:
     """Clear the module-level session store so tests are order-independent."""
@@ -163,6 +175,8 @@ class TestOpenUrl:
         result = _open(tmp_path, monkeypatch, _FakeBrowser())
         assert result["status"] == "ok"
         assert result["session_id"]
+        assert result["url"] == "http://localhost/login"
+        assert result["final_url"] == "http://localhost/login"
         assert result["blocked_requests"] == 0
 
     def test_disallowed_host_is_refused_before_launch(
@@ -182,6 +196,23 @@ class TestOpenUrl:
         assert result["error"] == "host_denied"
         assert "evil.example.com" in result["denied_reason"]
         assert built == [], "no browser may be launched for a disallowed host"
+
+    def test_empty_allowlist_is_refused_before_launch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = _FakeBrowser()
+        built = _install(monkeypatch, browser)
+        result = browser_session_impl(
+            BrowserSessionActivityInput(
+                action="open_url",
+                url="http://localhost/",
+                allowed_hosts=(),
+                artifact_store_path=str(tmp_path),
+                scan_id="scan1",
+            )
+        )
+        assert result["error"] == "host_denied"
+        assert built == [], "an empty allowlist must refuse before browser launch"
 
     def test_har_starts_before_navigation_when_requested(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -235,6 +266,40 @@ class TestSessionActions:
         assert browser.clicked == ["#go"]
         assert browser.filled == {"#q": "hello"}
 
+    @pytest.mark.parametrize("action", ["click", "fill"])
+    def test_missing_selector_returns_named_error(
+        self, action: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        opened = _open(tmp_path, monkeypatch, _FakeBrowser())
+        result = browser_session_impl(
+            BrowserSessionActivityInput(action=action, session_id=opened["session_id"])
+        )
+        assert result["error"] == "missing_selector"
+
+    @pytest.mark.parametrize("action", ["click", "fill"])
+    @pytest.mark.parametrize(
+        ("failure", "expected"),
+        [
+            (RuntimeError("operation failed"), "action_failed"),
+            (BrowserActionTimeoutError("timed out"), "action_timeout"),
+        ],
+    )
+    def test_failed_action_returns_named_error(
+        self,
+        action: str,
+        failure: Exception,
+        expected: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        opened = _open(tmp_path, monkeypatch, _FailingActionBrowser(failure))
+        result = browser_session_impl(
+            BrowserSessionActivityInput(
+                action=action, session_id=opened["session_id"], selector="#bad"
+            )
+        )
+        assert result["error"] == expected
+
     def test_screenshot_returns_scrubbed_artifact(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -287,6 +352,12 @@ class TestExecuteJsContainment:
             )
         )
         assert result["error"] == "execute_js_timeout"
+        driver = bs._STORE._sessions[opened["session_id"]].driver  # pyright: ignore[reportPrivateUsage]
+        assert driver.is_wedged is False
+        follow_up = browser_session_impl(
+            BrowserSessionActivityInput(action="get_dom", session_id=opened["session_id"])
+        )
+        assert follow_up["text"] == "Home / About / Contact"
 
     def test_non_serializable_value_produces_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -330,6 +401,18 @@ class TestSessionLifetime:
             BrowserSessionActivityInput(action="get_dom", session_id="nope")
         )
         assert result["error"] == "session_not_found"
+
+
+class TestUnknownAction:
+    @pytest.mark.parametrize("action", ["storage_state", "unknown_action"])
+    def test_unrecognized_action_returns_named_error(
+        self, action: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        opened = _open(tmp_path, monkeypatch, _FakeBrowser())
+        result = browser_session_impl(
+            BrowserSessionActivityInput(action=action, session_id=opened["session_id"])
+        )
+        assert result["error"] == "unknown_action"
 
 
 class TestHarCapture:
@@ -448,6 +531,23 @@ class TestSessionReclamation:
         assert result["error"] == "session_expired"
         assert browser.closed is True
 
+    def test_expiry_finalizes_pending_har_before_closing_browser(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = _FakeBrowser()
+        opened = _open(tmp_path, monkeypatch, browser, capture_har=True)
+        sid = opened["session_id"]
+        bs._STORE._sessions[sid].created_at = time.monotonic() - 10_000  # pyright: ignore[reportPrivateUsage]
+
+        result = browser_session_impl(BrowserSessionActivityInput(action="get_dom", session_id=sid))
+
+        assert result["error"] == "session_expired"
+        assert browser.closed is True
+        artifacts = list((tmp_path / "artifacts").rglob("traffic.har"))
+        assert len(artifacts) == 1
+        stored_har = json.loads(artifacts[0].read_text())
+        assert stored_har["log"]["entries"]
+
     def test_put_sweeps_and_closes_expired_sessions(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -458,6 +558,18 @@ class TestSessionReclamation:
         _open(tmp_path, monkeypatch, fresh)
         assert stale.closed is True
         assert fresh.closed is False
+
+    def test_clear_closes_and_removes_sessions(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = _FakeBrowser()
+        opened = _open(tmp_path, monkeypatch, browser)
+        sid = opened["session_id"]
+
+        bs._STORE.clear()  # pyright: ignore[reportPrivateUsage]
+
+        assert browser.closed is True
+        assert sid not in bs._STORE._sessions  # pyright: ignore[reportPrivateUsage]
 
 
 # ---------------------------------------------------------------------------
