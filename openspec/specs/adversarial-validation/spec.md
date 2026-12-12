@@ -79,29 +79,6 @@ validator still receives only the neutral claim.
   not
 - **THEN** the validator disregards the reasoning and judges on the code
 
-### Requirement: Negative-constraint checklist verdict
-
-The validator SHALL evaluate each candidate against a fixed, itemized catalogue
-of false-positive constraints (including at least: reliance on hypothetical
-caller misuse; missing defense-in-depth / hygiene only; pedantic linting of safe
-standard APIs; stretching a finding past a working mitigation; source-coherence /
-anti-hallucination checks that every cited file and location exists; and
-trust-boundary tracing that untrusted data actually reaches the sink). The
-verdict SHALL be recorded as a checklist with one outcome per constraint.
-
-#### Scenario: Nonexistent cited location fails coherence
-
-- **WHEN** a candidate cites a file or location that does not exist in the
-  repository
-- **THEN** the source-coherence constraint is marked failed and the candidate is
-  rejected
-
-#### Scenario: Unreached sink fails trust-boundary tracing
-
-- **WHEN** no path is shown from untrusted input to the cited sink
-- **THEN** the trust-boundary constraint is marked failed and the candidate is
-  rejected
-
 ### Requirement: Checklist verdict invariants are enforced
 
 The recorded checklist SHALL satisfy schema-enforced invariants: a failed
@@ -115,3 +92,35 @@ invariants SHALL be rejected at the boundary rather than stored.
 - **WHEN** a checklist marks a constraint failed while the verdict is not a
   rejection
 - **THEN** the verdict is refused at the boundary and must be re-recorded
+
+### Requirement: Fixed catalogue of false-positive constraints
+
+The validator SHALL evaluate each candidate against a fixed, itemized catalogue of
+false-positive constraints, including at least the constraints enumerated in the
+scenario below.
+
+#### Scenario: Catalogue includes the minimum constraint set
+
+- **WHEN** the false-positive constraint catalogue is defined
+- **THEN** it includes at least: reliance on hypothetical caller misuse; missing
+  defense-in-depth / hygiene only; pedantic linting of safe standard APIs; stretching
+  a finding past a working mitigation; source-coherence / anti-hallucination checks
+  that every cited file and location exists; and trust-boundary tracing that untrusted
+  data actually reaches the sink
+
+### Requirement: Checklist verdict records one outcome per constraint
+
+The verdict SHALL be recorded as a checklist with one outcome per constraint.
+
+#### Scenario: Nonexistent cited location fails coherence
+
+- **WHEN** a candidate cites a file or location that does not exist in the
+  repository
+- **THEN** the source-coherence constraint is marked failed and the candidate is
+  rejected
+
+#### Scenario: Unreached sink fails trust-boundary tracing
+
+- **WHEN** no path is shown from untrusted input to the cited sink
+- **THEN** the trust-boundary constraint is marked failed and the candidate is
+  rejected

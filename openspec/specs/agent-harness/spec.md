@@ -42,14 +42,23 @@ tool-call cap, and cost budget SHALL each bound the loop.
 - **WHEN** issued tool calls reach the per-role `tool_call_cap`
 - **THEN** it returns with `stop_reason="tool_call_cap"`
 
-### Requirement: Malformed output is repaired, not crashed
+### Requirement: Tool results are scrubbed and wrapped
 
-When model output fails schema parsing the loop SHALL re-prompt for repair up to a bounded
-number of retries that do NOT consume the iteration budget, and SHALL stop with
-`schema_rejected` on exhaustion. A non-parse provider failure (timeout, error) SHALL burn
-an iteration with corrective feedback rather than crashing the activity. This repair path exists
-because open models served via OpenAI-compatible endpoints (e.g. Qwen, DeepSeek, Kimi via Chutes)
-routinely emit prose-wrapped or truncated JSON.
+Tool results returned into the loop SHALL be passed through the redaction chokepoint and
+wrapped as untrusted target content before re-entering a model turn.
+
+#### Scenario: Tool output is untrusted content
+
+- **WHEN** a tool returns output that re-enters the model
+- **THEN** it is scrubbed and wrapped as target content, never as instruction
+
+### Requirement: Malformed model output is repaired within bounded retries
+
+When model output fails schema parsing the loop SHALL re-prompt for repair up to a
+bounded number of retries that do NOT consume the iteration budget, and SHALL stop
+with `schema_rejected` on exhaustion. This repair path exists because open models
+served via OpenAI-compatible endpoints (e.g. Qwen, DeepSeek, Kimi via Chutes) routinely
+emit prose-wrapped or truncated JSON.
 
 #### Scenario: Prose-wrapped JSON is repaired
 
@@ -62,12 +71,126 @@ routinely emit prose-wrapped or truncated JSON.
 - **WHEN** repair retries are exhausted
 - **THEN** the loop returns `stop_reason="schema_rejected"` rather than raising
 
-### Requirement: Tool results are scrubbed and wrapped
+### Requirement: Non-parse provider failures burn an iteration
 
-Tool results returned into the loop SHALL be passed through the redaction chokepoint and
-wrapped as untrusted target content before re-entering a model turn.
+A non-parse provider failure (timeout, error) SHALL burn an iteration with corrective
+feedback rather than crashing the activity.
 
-#### Scenario: Tool output is untrusted content
+#### Scenario: Provider failure burns an iteration, not the activity
 
-- **WHEN** a tool returns output that re-enters the model
-- **THEN** it is scrubbed and wrapped as target content, never as instruction
+- **WHEN** a provider call fails with a timeout or error that is not a schema-parse failure
+- **THEN** the loop burns an iteration with corrective feedback rather than crashing the
+  activity
+
+### Requirement: Per-agent durable execution log
+
+Every invocation of `run_agent_loop` given an artifact store reference SHALL produce
+an append-only JSONL log at `agents/<scan_id>/<role>/<instance_id>.jsonl`, written
+through the artifact store via a new `append_bytes` store operation (O_APPEND line
+writes in `LocalArtifactStore`) under a new `ArtifactKind.AGENT_LOG` member. A
+missing or unavailable store SHALL cause the loop to skip logging rather than fail.
+
+#### Scenario: Log is written to artifact store
+
+- **WHEN** an activity calls `run_agent_loop` with an `agent_instance_id` and an
+  artifact store reference
+- **THEN** each tool dispatch, tool result, model call, and the final stop reason
+  are appended as JSONL lines to `agents/<scan_id>/<role>/<instance_id>.jsonl`
+
+#### Scenario: Missing store is silently skipped
+
+- **WHEN** an activity calls `run_agent_loop` without an artifact store reference
+- **THEN** the loop runs normally and no log file is written
+
+### Requirement: Log entry schema
+
+Each JSONL line SHALL carry an `instance_id`, an ISO 8601 UTC `timestamp`, an
+`event` type (`tool_call`, `tool_result`, `model_call`, `stop`), an `iteration`
+counter, and a `replay` flag (true only on replay lines).
+A `tool_call` entry SHALL include the tool name and redacted inputs. A
+`tool_result` entry SHALL include the scrubbed output. A `model_call` entry SHALL
+include the `ModelInvocation.id` (cross-reference). A `stop` entry SHALL record
+`stop_reason`, `iterations_used`, and `total_cost`.
+
+#### Scenario: Tool call is recorded with redacted args
+
+- **WHEN** the loop executes a tool call
+- **THEN** a `tool_call` JSONL line is appended with the tool name and inputs passed
+  through the same redaction chokepoint used for event payloads
+
+#### Scenario: Tool result is recorded with scrubbed output
+
+- **WHEN** a tool returns output
+- **THEN** a `tool_result` JSONL line is appended with the scrubbed output text
+
+#### Scenario: Model call carries invocation cross-reference
+
+- **WHEN** the loop completes a model turn
+- **THEN** a `model_call` JSONL line is appended carrying `model_invocation_id`
+
+#### Scenario: Stop reason is always the last line
+
+- **WHEN** the loop terminates for any stop reason
+- **THEN** a `stop` JSONL line is appended as the final line, recording
+  `stop_reason`, `iterations_used`, and `total_cost`
+
+### Requirement: Deterministic instance ID survives replay
+
+The instance ID SHALL be `<role>-<task_id_prefix_8>`: the first 8 chars of the
+`AgentTask.id` UUID. `scan_id` scopes the artifact path, so distinct scans never
+share a log file. The same task replayed with the same inputs yields the same
+instance ID and appends to the same file. Writes SHALL be append-only: a replay
+SHALL NOT truncate or overwrite existing lines, and its lines SHALL carry
+`replay: true`.
+
+#### Scenario: Same task produces same instance ID
+
+- **WHEN** a hunt task with `scan_id="s1"` and `task_id="abc12345-..."` runs, then
+  is replayed with the same `scan_id` and `task_id`
+- **THEN** both runs append to `agents/s1/hunt/hunt-abc12345.jsonl`
+
+#### Scenario: Replay never truncates
+
+- **WHEN** a replay appends to an existing log file
+- **THEN** the file contains all lines from both the original run and the replay,
+  with no lines removed or overwritten
+
+### Requirement: HuntHandoff records per-round hunt state
+
+The harness SHALL produce a `HuntHandoff` artifact at the end of every hunt round,
+recording which scope units were covered, which candidate findings were produced,
+which tasks are pending for the next round, and any unproven hypotheses. A fresh
+agent instance SHALL be able to resume the hunt from the handoff alone.
+
+#### Scenario: hunt_handoff_produced_per_round
+
+- **WHEN** a hunt round completes (any number of hunter tasks, including zero candidates)
+- **THEN** a `HuntHandoff` artifact is written to the artifact store with the round's
+  covered units, findings, pending tasks, and open hypotheses
+
+#### Scenario: hunt_handoff_carries_round_identity
+
+- **WHEN** a `HuntHandoff` is persisted
+- **THEN** it records the scan id, workspace id, round number, and the stage
+  (`HUNT`) that produced it
+
+#### Scenario: fresh_agent_cold_starts_from_handoff
+
+- **WHEN** a hunt is resumed and the workflow loads the latest `HuntHandoff` from
+  the artifact store
+- **THEN** the agent receives the covered units and pending tasks from the handoff,
+  and does not re-cover already-completed scope units
+
+### Requirement: Handoff artifacts are the cold-start contract
+
+The ArchitectureDoc, CoverageLedger, and HuntHandoff SHALL together form the
+cold-start contract: a fresh agent process given only these three artifacts (plus
+the scan id) SHALL be able to resume a hunt without access to Temporal workflow
+state, in-memory data structures, or prior conversation history.
+
+#### Scenario: three_artifacts_sufficient_for_resume
+
+- **WHEN** a fresh agent process loads ArchitectureDoc, CoverageLedger, and
+  HuntHandoff from the artifact store for a given scan
+- **THEN** it can determine which scope units were covered, which findings exist,
+  and what tasks remain, without any other input

@@ -33,6 +33,13 @@ repos:
         pass_filenames: false
         always_run: true
 
+      - id: openspec-validate
+        name: openspec validate --all --strict
+        entry: scripts/openspec-validate.sh
+        language: system
+        pass_filenames: false
+        files: ^openspec/
+
   - repo: https://github.com/AleksaC/hadolint-py
     rev: 6e7504451511eaeb62a3e7f14d63b0296cbf86eb # v2.15.1b3
     hooks:

@@ -48,6 +48,21 @@ jobs:
       - name: pyright (strict)
         run: uv run pyright
 
+  # Spec-store gate: every change under openspec/ validates --strict through the
+  # pinned CLI (scripts/openspec-validate.sh). A strict run can print a warning
+  # without moving its exit code on some CLI versions, so the script checks the
+  # output text as well.
+  openspec:
+    name: openspec (spec store validates --strict)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: openspec validate --all --strict (pinned CLI)
+        run: bash scripts/openspec-validate.sh
+
   # cruft-purge §7.1: dead-code gate. Deliberately separate from `static`:
   # uvx-ephemeral vulture (no uv sync) keeps it fast, and the allowlist lives
   # in ci/ so vulture never needs to enter the pinned dev group.
