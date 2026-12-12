@@ -35,7 +35,7 @@ selected workflow-side; the `http-request` activity SHALL NOT select personas.
 An explicit `auth_profile` SHALL resolve in the scan's `AuthProfileSet` when
 one is configured: a dangling name SHALL be refused before egress with the
 refusal recorded; a resolvable name skips persona selection; an unconfigured
-set passes through unchanged.
+set passes through the planner unchanged.
 
 #### Scenario: Request matching a persona scope dispatches correctly
 - **WHEN** the live-exploit chain proposes a request whose host and path are
@@ -68,8 +68,11 @@ set passes through unchanged.
 #### Scenario: Unconfigured auth-profile set passes explicit refs through
 - **WHEN** the scan has no `AuthProfileSet` configured and a live-exploit
   request carries an explicit `auth_profile`
-- **THEN** the request passes through unchanged with no resolution refusal,
-  matching `ToolRunner._check_auth_profile`
+- **THEN** the planner passes the request through unchanged with no resolution
+  refusal, matching `ToolRunner._check_auth_profile`; the `http-request`
+  activity then refuses it before egress because no credential can be produced
+  without a set, and the refusal is recorded (target-authentication "Named
+  auth profile must yield a credential")
 
 #### Scenario: Exploit chain threads the scan's auth-profile set
 - **WHEN** the live-exploit chain dispatches a model-proposed step
