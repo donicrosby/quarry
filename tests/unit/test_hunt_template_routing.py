@@ -40,6 +40,7 @@ PER_CLASS = [
     VulnerabilityClass.FILE_UPLOAD,
     VulnerabilityClass.TEMPFILE_RACE,
     VulnerabilityClass.TERMINAL_ESCAPE,
+    VulnerabilityClass.MEMORY_SAFETY,
 ]
 
 

@@ -116,3 +116,15 @@ def test_format_rows_reports_totals() -> None:
     assert len(dicts) == len(VulnerabilityClass)
     expected_keys = {"vuln_class", "hunt_template", "ground_truth_count", "benchmarkable"}
     assert all(expected_keys <= set(entry) for entry in dicts)
+
+
+def test_memory_safety_is_huntable_not_benchmarkable() -> None:
+    """memory_safety ships a hunt template (huntable) and no ground truth yet."""
+    rows = {
+        row.vuln_class: row
+        for row in build_inventory(prompts_dir=PROMPTS_DIR, ground_truth_dir=GROUND_TRUTH_DIR)
+    }
+    row = rows[VulnerabilityClass.MEMORY_SAFETY.value]
+    assert row.hunt_template is True
+    assert row.ground_truth_count == 0
+    assert row.benchmarkable is False
