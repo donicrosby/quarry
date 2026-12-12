@@ -2,23 +2,25 @@
 
 ## 1. Author and verify the spec
 
-- [ ] 1.1 Flesh out this change against the tree: re-verify every line the design cites, settle each decision and each open question, and expand the deltas — proof: the files in this change directory, each cited symbol present in `src/` or `tests/`
-- [ ] 1.2 `npx -y @fission-ai/openspec@2.2.0 validate image-target --strict` reports the change valid with no `✗` — proof: the validator's output line for this change
-- [ ] 1.3 `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the gate's output on the authored tree
-- [ ] 1.4 Prove the fold in a scratch copy outside the worktree: archive this change with the pinned CLI, then `validate --specs --strict` clean; each new requirement appears exactly once and nothing else changed — proof: the recorded scratch-fold output
+- [x] 1.1 Flesh out this change against the tree: re-verify every line the design cites, settle each decision and each open question, and expand the deltas — proof: the files in this change directory, each cited symbol present in `src/` or `tests/`
+- [x] 1.2 `npx -y @fission-ai/openspec@2.2.0 validate image-target --strict` reports the change valid with no `✗` — proof: the validator's output line for this change
+- [x] 1.3 `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the gate's output on the authored tree
+- [x] 1.4 Prove the fold in a scratch copy outside the worktree: archive this change with the pinned CLI, then `validate --specs --strict` clean; each new requirement appears exactly once and nothing else changed — proof: the recorded scratch-fold output
 
 ## 2. Build
 
-- [ ] 2.1 Add the image target kind and specification (image, run command, limits) to the request, the activity input and persistence — proof: request and persistence tests
-- [ ] 2.2 Make starting an image target mean the image is present: pulled when missing before any timed step, and a pull failure refuses the scan — proof: launcher tests with a fake runner, one per outcome
-- [ ] 2.3 Confine a run: no network unless stated, the input mounted read-only, time and memory limits, bounded output, an argument vector with no shell — proof: one confinement test per control, each asserting the refusal when the control is missing
-- [ ] 2.4 Record the image reference and the digest actually used with the scan — proof: a provenance test
-- [ ] 2.5 Run one input against a real image, gated on the daemon and the image being present — proof: the gated integration test, with its skip condition named
+- [ ] 2.1 Add `ImageTargetSpec` (image reference, run command with exactly one `{input}` placeholder, time/memory/output limits, network posture defaulting off) to `StartScanRequest`, `RunScanInput` and the persisted scan record, with scan-defaults knobs for the limits (values settled before build) — proof: `tests/unit/test_image_target_spec.py` (required fields; exactly-one placeholder both ways; time limit within 1–60 s; a missing bound refused with a message naming it; network default false) and a request→workflow-input→persistence round-trip test
+- [ ] 2.2 Add the `ensure-target-image` activity (inspect, pull when missing, record the digest actually used) and dispatch it at scan start before the first model activity; a pull failure fails the scan naming the image; a resumed scan re-confirms presence — proof: `tests/unit/test_ensure_target_image.py` with a fake container-engine runner, one test per outcome (present / pulled / pull-failure / infrastructure-error), plus a workflow test asserting the activity precedes the first model call and a failed pull records no finding
+- [ ] 2.3 Prove staging-root visibility with the bounded marker probe before the first input run; an invisible root fails the scan naming the requirement — proof: `tests/unit/test_staging_visibility.py` (marker read back passes; unreadable marker refused with the message; probe argv asserted fixed, network-less, read-only, timed)
+- [ ] 2.4 Add the `target-input-run` activity: fixed vector with entrypoint override and placeholder substitution, read-only input mount, network off unless the recorded opt-in attaches a destination-set policy, memory cap, time limit with container kill, output bound with truncation recorded, scrubbed and quarantined stream artifacts, infrastructure codes never an outcome — proof: `tests/unit/test_target_input_run.py`, one test per control asserting the container invocation, each with its refusal or failure twin where the control is missing
+- [ ] 2.5 Record the image reference and the digest actually used with the scan through the single persist path — proof: `tests/integration/test_image_target_provenance.py` (reference + image digest + repo digest when present, readable from the persisted scan)
+- [ ] 2.6 Expose the image target on the CLI and client SDK surface — proof: `tests/unit/test_cli_image_target.py` (flag → request field; absence leaves the request unchanged) and a client round-trip test
+- [ ] 2.7 Run one input against a real image, gated on the daemon and the image being present — proof: `tests/integration/test_image_target_real.py`, whose skip condition names both gates (no daemon, or image absent) and which never pulls in CI
 
 ## 3. Verify
 
-- [ ] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run
-- [ ] 3.2 Gate battery green on the branch: lint, format, strict types, the full test suite, `bash scripts/openspec-validate.sh` — proof: the recorded output
+- [ ] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run per test file named in section 2, kept with the lane's evidence
+- [ ] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`, the vulture gate with its allowlist, the full pytest suite, and `bash scripts/openspec-validate.sh` — proof: the recorded output of each gate
 
 ## 4. Review
 
