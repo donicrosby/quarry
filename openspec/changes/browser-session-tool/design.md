@@ -1,0 +1,90 @@
+# Design: browser-session-tool
+
+These decisions are already made by the three source commits; this records them so the
+review attacks the choice rather than rediscovering it. Each names the alternative that
+was rejected where one existed.
+
+## Decisions
+
+1. **Dispatch-only tool; the browser runs worker-side.** `browser_session.run()` packages
+   a JSON payload and performs no I/O in agent context; the `browser-session` activity owns
+   the live Chromium. *Rejected:* driving a browser in agent context — it would put live
+   I/O inside the sandbox boundary the tool registry exists to enforce.
+
+2. **One queue; `quarry-dynamic` is an image target, not a queue.** The repository has a
+   single Temporal task queue, `quarry-control` (`src/quarry/config.py`). `quarry-dynamic`
+   is the Dockerfile stage that extends the runtime image with the browser extra and
+   Chromium and runs `quarry worker`, polling that same queue. The activity is registered
+   through `discover_activities()`, so the browser-capable worker runs it without a second
+   queue. *Rejected:* a separate `quarry-dynamic` queue — capability-named queues are a
+   planned scale-out (`deployment-and-scale`, Status: planned), not the current tree.
+
+3. **`dispatch` is a routing label, not a parsed field.** The payload carries
+   `"dispatch": "quarry-dynamic"` naming the intended executor image, as the sibling
+   dispatch tools carry `"quarry-control"`. No production code reads the field (the only
+   assertion on it is a unit test pinning a sibling tool's value); the workflow schedules
+   the activity by name on `quarry-control`. *Rejected:* treating `dispatch` as a queue
+   name a router consumes — no such router exists.
+
+4. **Session lifetime: TTL with refusal and reclamation.** A session expires after a
+   configurable TTL (default 300s). Expired/unknown sessions are refused with named errors
+   and never recreated; expiry, the put-time sweep, and store clear finalize pending HAR
+   and close the Chromium process and driver thread. *Rejected:* silently recreating an
+   expired session, or leaving its browser running.
+
+5. **Thread-affine daemon driver per session.** Playwright's sync API is thread-affine and
+   Temporal activities run on an unpinned thread pool, so each session owns one daemon
+   thread and every call is queued onto it. *Rejected:* a `ThreadPoolExecutor` (its
+   non-daemon workers are joined at interpreter exit and hang on a wedged evaluate) and
+   driving Playwright from the calling activity thread (greenlet thread-affinity error).
+
+6. **`execute_js` bound enforced by the driver join deadline; a wedge is contained.**
+   `Page.evaluate` has no native timeout, so the hard bound (default 5s, max 30s) is the
+   driver thread's join deadline. A deadline miss SIGKILLs the session's Chromium process
+   tree (pid resolved at launch to the shallowest chromium-looking descendant, pid-reuse
+   guarded), marks the session wedged, and every later action fails fast with
+   `session_wedged`. *Rejected:* passing a `timeout` kwarg to `Page.evaluate` (TypeError) and
+   letting a wedged renderer burn deadlines or hang shutdown.
+
+7. **Two HAR scrubbing layers.** (a) Capture boundary: `HarRecorder` replaces the value of
+   every credential-denied header (the cookie/authorization family plus common custom
+   API-credential names, case-insensitive) with `[REDACTED_CREDENTIAL]` at record time,
+   keeping the name; response bodies are never recorded. (b) Run scrubber: every cookie and
+   `localStorage` value from `storage_state()` is registered at `open_url` and again at HAR
+   finalization, so late-minted credentials and URL-echoed tokens are redacted from HAR,
+   DOM, and JS output. The `redaction_status` stamp describes only the storage-boundary
+   scrub pass; capture-boundary placeholders are unconditional and stamp-independent.
+   *Rejected:* scrubber-only redaction — opaque custom-header tokens and mid-session
+   credentials leak verbatim. *Residual:* a private header name outside the denylist is not
+   redacted at capture; `sessionStorage` is not captured by `storage_state()`.
+
+8. **`get_cookies` returns metadata only; `storage_state` stays worker-side.** The driver
+   projects cookies to the metadata fields and the activity strips any `value` defensively;
+   `storage_state` is not an action. *Rejected:* returning cookie values across the agent
+   boundary.
+
+9. **Roles and visibility ceiling.** Registered for `live_recon`, `exploit`,
+   `dynamic_validate` only; other roles raise `UnauthorizedToolError`. The agent sees only
+   session-scoped results and artifact references — never the browser process, storage
+   state, cookie values, or session secrets. *Rejected:* broader role access.
+
+10. **Empty allowlist is fail-closed at every layer.** The runner refuses every network
+    call on an empty `allowed_hosts`; the activity refuses every `open_url`; the driver
+    aborts every request. *Rejected:* fail-open when unconfigured at the egress layers.
+
+11. **No intermediate live-context object.** The browser session IS the live context:
+    `PlaywrightBrowserSession` holds the Chromium instance, `storage_state()` captures the
+    session, and `BrowserLoginResolver` wraps it into a `CachedCredential`. *Rejected:* a
+    separate `LiveSessionContext` handoff object — it duplicates state the session already
+    holds.
+
+12. **Screenshot scrubbing is best-effort on compressed bytes.** PNG is a compressed
+    container, so `scrub_screenshot` scrubs the latin-1-decoded byte stream: plaintext
+    secrets are redacted, ordinary images are stored byte-identical. *Rejected:* re-rendering
+    pixels to redact — a captured PNG cannot be re-rendered from its bytes.
+
+## Compatibility
+
+A scan that never calls the tool behaves exactly as today: the tool is opt-in, no scan
+stage drives it yet, `ArtifactKind.HAR` is additive, the runner guards extend only to
+`browser_session`, and non-browser scans never require the browser-capable image.
