@@ -11,4 +11,4 @@
 - [x] 2.2 Prove the fold in a scratch copy: archive through the CLI, compare each folded spec with main, `validate --specs --strict` clean
 
 ## 3. Land
-- [ ] 3.1 Archive through the CLI (`npx -y @fission-ai/openspec@2.2.0 archive overlong-requirement-split --yes`), then `validate --all --strict` clean
+- [x] 3.1 Archive through the CLI (`npx -y @fission-ai/openspec@2.2.0 archive overlong-requirement-split --yes`), then `validate --all --strict` clean — archived through the CLI in this landing

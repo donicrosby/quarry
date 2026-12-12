@@ -42,14 +42,23 @@ tool-call cap, and cost budget SHALL each bound the loop.
 - **WHEN** issued tool calls reach the per-role `tool_call_cap`
 - **THEN** it returns with `stop_reason="tool_call_cap"`
 
-### Requirement: Malformed output is repaired, not crashed
+### Requirement: Tool results are scrubbed and wrapped
 
-When model output fails schema parsing the loop SHALL re-prompt for repair up to a bounded
-number of retries that do NOT consume the iteration budget, and SHALL stop with
-`schema_rejected` on exhaustion. A non-parse provider failure (timeout, error) SHALL burn
-an iteration with corrective feedback rather than crashing the activity. This repair path exists
-because open models served via OpenAI-compatible endpoints (e.g. Qwen, DeepSeek, Kimi via Chutes)
-routinely emit prose-wrapped or truncated JSON.
+Tool results returned into the loop SHALL be passed through the redaction chokepoint and
+wrapped as untrusted target content before re-entering a model turn.
+
+#### Scenario: Tool output is untrusted content
+
+- **WHEN** a tool returns output that re-enters the model
+- **THEN** it is scrubbed and wrapped as target content, never as instruction
+
+### Requirement: Malformed model output is repaired within bounded retries
+
+When model output fails schema parsing the loop SHALL re-prompt for repair up to a
+bounded number of retries that do NOT consume the iteration budget, and SHALL stop
+with `schema_rejected` on exhaustion. This repair path exists because open models
+served via OpenAI-compatible endpoints (e.g. Qwen, DeepSeek, Kimi via Chutes) routinely
+emit prose-wrapped or truncated JSON.
 
 #### Scenario: Prose-wrapped JSON is repaired
 
@@ -62,12 +71,13 @@ routinely emit prose-wrapped or truncated JSON.
 - **WHEN** repair retries are exhausted
 - **THEN** the loop returns `stop_reason="schema_rejected"` rather than raising
 
-### Requirement: Tool results are scrubbed and wrapped
+### Requirement: Non-parse provider failures burn an iteration
 
-Tool results returned into the loop SHALL be passed through the redaction chokepoint and
-wrapped as untrusted target content before re-entering a model turn.
+A non-parse provider failure (timeout, error) SHALL burn an iteration with corrective
+feedback rather than crashing the activity.
 
-#### Scenario: Tool output is untrusted content
+#### Scenario: Provider failure burns an iteration, not the activity
 
-- **WHEN** a tool returns output that re-enters the model
-- **THEN** it is scrubbed and wrapped as target content, never as instruction
+- **WHEN** a provider call fails with a timeout or error that is not a schema-parse failure
+- **THEN** the loop burns an iteration with corrective feedback rather than crashing the
+  activity
