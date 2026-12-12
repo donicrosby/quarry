@@ -65,6 +65,7 @@ def counting_hunt_activity(
     scan_seed: int | None = None,
     artifact_root: str | None = None,
     kb_root_index_key: str | None = None,
+    operator_brief_json: str | None = None,
 ) -> list[object]:
     """Mock hunt activity that tracks peak concurrent execution."""
     with _lock:

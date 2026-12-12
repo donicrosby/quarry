@@ -73,7 +73,9 @@ claim:
 {% if line_start %}  line_start: {{ line_start }}
 {% endif %}{% if line_end %}  line_end: {{ line_end }}
 {% endif %}  description: {{ description }}
-</target_content>
+{% for chunk in evidence_chunks | default([]) %}{{ chunk }}
+
+{% endfor %}</target_content>
 
 <!-- QUARRY:PART:output_schema -->
 Return a JSON object with these keys:

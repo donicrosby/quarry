@@ -20,10 +20,12 @@ from pydantic import BaseModel
 from temporalio import activity
 
 from quarry.fingerprints import compute_fingerprint, compute_root_cause_key
+from quarry.operator_brief import brief_evidence_chunks, parse_operator_brief_json
 from quarry.panel_config import DEFAULT_PANEL, RoleConfig
 from quarry.schemas import (
     MODEL_OMITTED_SEVERITY_RATIONALE_TEXT,
     AgentTask,
+    BriefDocument,
     CandidateFinding,
     Confidence,
     EvidencePathElement,
@@ -236,6 +238,7 @@ def hunt_impl(
     context_window_tokens: int | None = None,
     context_window_threshold: float = 0.8,
     originating_model_id: str | None = None,
+    operator_brief: list[BriefDocument] | None = None,
     replay_mode: bool = False,
 ) -> tuple[list[CandidateFinding], list[HunterGap]]:
     """Core hunt implementation — callable from the activity and from tests.
@@ -296,7 +299,9 @@ def hunt_impl(
         "focus_classes": [],
         "scope_exclusions": [],
         "task_prompt": task.task_prompt,
-        "evidence_chunks": [],
+        # Operator brief documents ride the evidence path: build_prompt scrubs
+        # every chunk and the template prints it inside <target_content>.
+        "evidence_chunks": brief_evidence_chunks(operator_brief, "hunt"),
     }
     # Prefer the per-class hunt template (prompts/hunt/<vuln_class>.1.0.0.j2);
     # fall back to the generic hunt template for classes without one.
@@ -436,6 +441,7 @@ def hunt_activity(
     scan_seed: int | None = None,
     artifact_root: str | None = None,
     kb_root_index_key: str | None = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
 ) -> dict[str, Any]:
     """Temporal activity: hunt for vulnerabilities in one (vuln_class, scope) task.
@@ -478,6 +484,7 @@ def hunt_activity(
             scan_seed,
             artifact_root,
             kb_root_index_key,
+            operator_brief_json,
             replay_mode,
         )
     finally:
@@ -495,6 +502,7 @@ def _hunt_activity_impl(
     scan_seed: int | None = None,
     artifact_root: str | None = None,
     kb_root_index_key: str | None = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
 ) -> dict[str, Any]:
     if isinstance(task, dict):
@@ -553,6 +561,7 @@ def _hunt_activity_impl(
         context_window_tokens=role_cfg.context_window_tokens,
         context_window_threshold=role_cfg.context_window_threshold,
         originating_model_id=role_cfg.model,
+        operator_brief=parse_operator_brief_json(operator_brief_json),
         replay_mode=replay_mode,
     )
 

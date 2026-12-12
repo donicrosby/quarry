@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 
 from quarry.schemas import (
+    BriefDocument,
     CandidateFinding,
     ModelInvocation,
     Scan,
@@ -173,3 +174,50 @@ def test_report_omits_cost_section_without_invocations() -> None:
     )
     report = render_markdown_report(scan, [])
     assert "## Cost & usage" not in report
+
+
+# ---------------------------------------------------------------------------
+# operator-brief › The brief is recorded with the scan (report)
+# ---------------------------------------------------------------------------
+
+
+def test_report_names_the_operator_brief_documents() -> None:
+    now = datetime.now(UTC)
+    scan = Scan(
+        id="scan-brief-report",
+        workspace_id="local",
+        target_id="t-brief",
+        requested_by="test",
+        profile=local_scan_profile(),
+        status=ScanStatus.COMPLETED,
+        created_at=now,
+        operator_brief=[
+            BriefDocument(name="crash.log", text="AddressSanitizer: heap-buffer-overflow"),
+            BriefDocument(name="notes.md", text="the length field is not checked"),
+        ],
+    )
+
+    report = render_markdown_report(scan, [])
+
+    assert "## Operator brief" in report
+    assert "crash.log" in report
+    assert "notes.md" in report
+    # The record names the documents; their text is not copied into the report.
+    assert "AddressSanitizer" not in report
+
+
+def test_report_without_a_brief_has_no_brief_section() -> None:
+    now = datetime.now(UTC)
+    scan = Scan(
+        id="scan-no-brief",
+        workspace_id="local",
+        target_id="t-no-brief",
+        requested_by="test",
+        profile=local_scan_profile(),
+        status=ScanStatus.COMPLETED,
+        created_at=now,
+    )
+
+    report = render_markdown_report(scan, [])
+
+    assert "## Operator brief" not in report

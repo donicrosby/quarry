@@ -262,6 +262,12 @@ class ScanDefaultsConfig(BaseModel):
     # When set, every panel role's vendor is validated at scan start via
     # ``enforce_vendor_allowlist`` — a fail-fast before any model call.
     vendor_allowlist: list[str] = Field(default_factory=list)
+    # Operator-brief bounds (operator-brief change): the numeric values are the
+    # operator's to set. ``None`` = not configured, so nothing is refused; a
+    # configured bound refuses an over-bound brief at submission with a message
+    # naming it. The refusal mechanism is fixed; only these numbers are open.
+    operator_brief_max_documents: int | None = Field(default=None, ge=1)
+    operator_brief_max_document_chars: int | None = Field(default=None, ge=1)
 
 
 class RetryConfig(BaseModel):

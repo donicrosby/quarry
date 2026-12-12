@@ -56,7 +56,9 @@ the harness; you do not need to propose them.
 
 <!-- QUARRY:PART:evidence -->
 <target_content>
-coverage_ledger:
+{% for chunk in evidence_chunks | default([]) %}{{ chunk }}
+
+{% endfor %}coverage_ledger:
   requested_classes: {{ vuln_classes | join(", ") }}
   completed_classes: {{ completed_classes | join(", ") if completed_classes else "(none)" }}
   items_total: {{ items_total }}

@@ -744,6 +744,25 @@ def _empty_scope_exclusions() -> list[ScopeExclusion]:
     return []
 
 
+class BriefDocument(BaseModel):
+    """One operator-supplied brief document: a name and its text.
+
+    The brief is target-controlled content (operator-brief capability). Its text
+    reaches a prompt only through the scrub-and-tag evidence path — scrubbed via
+    ``redaction.scrub`` and wrapped inside the evidence part's
+    ``<target_content>`` — never as an instruction.
+    """
+
+    model_config = {"frozen": True}
+
+    name: str
+    text: str
+
+
+def _empty_brief_documents() -> list[BriefDocument]:
+    return []
+
+
 def _empty_integration_configs() -> list[IntegrationConfig]:
     return []
 
@@ -780,6 +799,10 @@ class Scan(BaseModel):
     panel_snapshot: list[ModelPanelEntry] = Field(default_factory=_empty_panel_entries)
     attack_classes: list[VulnerabilityClass] = Field(default_factory=_empty_vuln_classes)
     plugins_active: list[str] = Field(default_factory=_empty_strings)
+    # Operator-supplied brief documents (operator-brief capability): scan input,
+    # persisted with the scan and restored on resume/replay. Empty = no brief,
+    # byte-identical to the pre-brief behavior.
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_brief_documents)
     created_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -1457,6 +1480,9 @@ class ScanManifest(BaseModel):
     profile_id: str
     panel_snapshot: list[ModelPanelEntry] = Field(default_factory=_empty_panel_entries)
     plugins_active: list[str] = Field(default_factory=_empty_strings)
+    # The operator-brief documents the scan ran with (operator-brief capability).
+    # Empty for a scan without a brief; the manifest is the scan's record of them.
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_brief_documents)
     repo_commit_sha: str | None = None
     prompt_bundle_hash: str | None = None
     policy_bundle_hash: str | None = None

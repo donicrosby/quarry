@@ -2,10 +2,14 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from quarry.schemas import VulnerabilityClass
+from quarry.schemas import BriefDocument, VulnerabilityClass
 
 
 def _empty_server_vuln_classes() -> list[VulnerabilityClass]:
+    return []
+
+
+def _empty_brief_documents() -> list[BriefDocument]:
     return []
 
 
@@ -20,6 +24,10 @@ class StartScanRequest(BaseModel):
     output_dir: str = ".quarry"
     db_path: str = ".quarry/quarry.db"
     vuln_classes: list[VulnerabilityClass] = Field(default_factory=_empty_server_vuln_classes)
+    # Ordered operator-supplied brief documents (operator-brief capability):
+    # persisted with the scan, rendered as scrubbed target content, recorded in
+    # the report and manifest. Scan input, not a plugin.
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_brief_documents)
     # Live dynamic validation flags (ADR-017). CLI gates are authoritative;
     # target_url presence alone must NOT enable live validation.
     dynamic_validation_enabled: bool = False

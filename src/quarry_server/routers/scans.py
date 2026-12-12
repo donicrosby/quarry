@@ -14,6 +14,7 @@ from sse_starlette.sse import EventSourceResponse
 from temporalio.client import Client
 
 from quarry.config import QuarrySettings
+from quarry.operator_brief import OperatorBriefBoundError, enforce_operator_brief_bounds
 from quarry.panel_config import (
     enforce_vendor_allowlist,
     load_quarry_config,
@@ -54,6 +55,16 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
     # Resolve the panel outside the workflow (sandboxed code cannot do I/O).
     # load_quarry_config reads quarry.toml from cwd or ~/.config/quarry/quarry.toml.
     quarry_config = load_quarry_config()
+    # Refuse an over-bound operator brief at submission; the message names the
+    # bound and its setting. Numbers are configured (operator-brief capability).
+    try:
+        enforce_operator_brief_bounds(
+            body.operator_brief,
+            max_documents=quarry_config.scan_defaults.operator_brief_max_documents,
+            max_document_chars=quarry_config.scan_defaults.operator_brief_max_document_chars,
+        )
+    except OperatorBriefBoundError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     resolved = resolve_panel(quarry_config, settings.panel)
     # Fail fast before launching the workflow if any panel vendor is out of scope
     # (design D6). Empty allowlist = unrestricted. This runs outside the sandboxed
@@ -98,6 +109,7 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
             output_dir=_server_data_dir,
             target_url=body.target_url,
             vuln_classes=list(body.vuln_classes),
+            operator_brief=list(body.operator_brief),
             typosquat_patterns=settings.typosquat_patterns,
             panel_entries=panel_entries,
             activity_max_attempts=quarry_config.retry.max_attempts,

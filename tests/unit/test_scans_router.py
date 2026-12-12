@@ -324,3 +324,30 @@ def seed_scan_database(
                 created_at=now,
             )
         )
+
+
+async def test_start_scan_carries_the_operator_brief_under_benchmark(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """The brief is scan input, not a plugin: benchmark mode and an empty
+    plugins_active list do not drop it (operator-brief › The brief survives a
+    benchmark scan)."""
+    response = await scan_api.client.post(
+        "/scans",
+        json={
+            "repo_path": "/tmp/example-repo",
+            "benchmark": True,
+            "plugins_active": [],
+            "operator_brief": [
+                {"name": "crash.log", "text": "heap-buffer-overflow in parse_header"}
+            ],
+        },
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.benchmark is True
+    assert scan_input.plugins_active == []
+    assert [doc.name for doc in scan_input.operator_brief] == ["crash.log"]
+    assert scan_input.operator_brief[0].text == "heap-buffer-overflow in parse_header"

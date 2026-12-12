@@ -3,6 +3,7 @@ from pathlib import Path
 
 from quarry.schemas import (
     ArchitectureDoc,
+    BriefDocument,
     CandidateFinding,
     FinalFinding,
     IntegrationRun,
@@ -357,3 +358,34 @@ def test_architecture_doc_full_round_trip_json(tmp_path: Path) -> None:
     assert loaded is not None
     assert loaded.repo_languages == ["go", "javascript"]
     assert loaded.transcript_refs == ["step-1", "step-2"]
+
+
+def test_scan_operator_brief_persists_and_loads(tmp_path: Path) -> None:
+    """operator-brief › The brief travels with the scan: it persists on the scan row."""
+    repository = QuarryRepository(tmp_path / "quarry.db")
+    now = datetime.now(UTC)
+    target = Target(
+        id="target-brief",
+        workspace_id="local",
+        repo_path="/tmp/repo",
+        created_at=now,
+    )
+    scan = Scan(
+        id="scan-brief",
+        workspace_id="local",
+        target_id=target.id,
+        requested_by="local-user",
+        profile=local_scan_profile(),
+        status=ScanStatus.CREATED,
+        created_at=now,
+        operator_brief=[
+            BriefDocument(name="crash.log", text="heap-buffer-overflow in parse_header"),
+            BriefDocument(name="notes.md", text="look at the length field"),
+        ],
+    )
+
+    repository.create_scan(scan, target)
+    loaded = repository.load_scan("scan-brief")
+
+    assert [doc.name for doc in loaded.operator_brief] == ["crash.log", "notes.md"]
+    assert loaded.operator_brief[0].text == "heap-buffer-overflow in parse_header"

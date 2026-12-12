@@ -1,8 +1,10 @@
 """Serialization tests for provenance schemas."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 from quarry.schemas import (
+    BriefDocument,
     FindingProvenance,
     ModelPanelEntry,
     ScanManifest,
@@ -68,3 +70,40 @@ def test_finding_provenance() -> None:
     )
     loaded_finding = FindingProvenance.model_validate_json(finding.model_dump_json())
     assert loaded_finding.model_invocation_ids == []
+
+
+# ---------------------------------------------------------------------------
+# operator-brief › The manifest records the brief documents
+# ---------------------------------------------------------------------------
+
+
+def test_scan_manifest_records_the_operator_brief(tmp_path: Path) -> None:
+    from quarry_activities.inputs import BuildScanManifestInput
+    from quarry_activities.provenance import build_scan_manifest
+
+    manifest = build_scan_manifest(
+        BuildScanManifestInput(
+            scan_id="scan-brief",
+            profile_id="local-fast",
+            repo_path=str(tmp_path),
+            operator_brief=[
+                BriefDocument(name="crash.log", text="heap-buffer-overflow in parse_header")
+            ],
+        )
+    )
+
+    loaded = ScanManifest.model_validate_json(manifest.model_dump_json())
+    assert [doc.name for doc in loaded.operator_brief] == ["crash.log"]
+    assert loaded.operator_brief[0].text == "heap-buffer-overflow in parse_header"
+
+
+def test_scan_manifest_without_a_brief_records_none() -> None:
+    manifest = ScanManifest(
+        id="manifest-no-brief",
+        scan_id="scan-1",
+        workspace_id="local",
+        quarry_version="0.1.0",
+        profile_id="local-fast",
+        created_at=datetime.now(UTC),
+    )
+    assert manifest.operator_brief == []

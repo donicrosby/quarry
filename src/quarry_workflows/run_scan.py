@@ -34,6 +34,7 @@ from quarry.schemas import (
     AuthzMatrixEndpoint,
     AuthzMatrixPersona,
     AuthzMatrixResult,
+    BriefDocument,
     CallGraph,
     CandidateFinding,
     EntryPoint,
@@ -330,6 +331,22 @@ def _empty_run_vuln_classes() -> list[VulnerabilityClass]:
     return []
 
 
+def _empty_run_operator_brief() -> list[BriefDocument]:
+    return []
+
+
+def _operator_brief_json(scan: Scan) -> str | None:
+    """Serialise the scan's persisted brief for an activity argument.
+
+    The brief is restored from the persisted Scan (so a resumed workflow hands
+    the same documents to its roles); ``None`` when there is no brief keeps the
+    activity's default and the pre-brief behavior.
+    """
+    if not scan.operator_brief:
+        return None
+    return json.dumps([document.model_dump(mode="json") for document in scan.operator_brief])
+
+
 def _empty_panel_entries() -> list[ModelPanelEntry]:
     return []
 
@@ -359,6 +376,10 @@ class RunScanInput(BaseModel):
     repo_url: str | None = None
     resume: bool = False
     vuln_classes: list[VulnerabilityClass] = Field(default_factory=_empty_run_vuln_classes)
+    # Operator-supplied brief documents (operator-brief capability). Carried onto
+    # the persisted Scan, restored from it on resume, and handed to the roles
+    # that may use it. Empty = no brief.
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_run_operator_brief)
     # Typosquat name patterns for the pre-recon dependency-manifest scanner
     # (resolved from QuarrySettings outside the workflow). Empty = no-op.
     typosquat_patterns: list[str] = Field(default_factory=_empty_typosquat_patterns)
@@ -665,6 +686,7 @@ class RunScanWorkflow:
                 created_at=created_at,
                 budget_cap_usd=scan_input.budget_cap_usd,
                 panel_snapshot=panel_entries,
+                operator_brief=list(scan_input.operator_brief),
                 metadata={
                     "repo_path": repo_path,
                     "target_url": scan_input.target_url,
@@ -1395,6 +1417,7 @@ class RunScanWorkflow:
                                 kb_root_index_key,
                                 scan_input.exploratory_injection_fraction,
                                 exploratory_gap_paths_for_pass,
+                                _operator_brief_json(scan),
                                 False,  # replay_mode
                                 [vc.value for vc in class_gap_classes],
                             ],
@@ -2420,6 +2443,7 @@ class RunScanWorkflow:
                             scan_input.scan_seed,
                             artifact_root,
                             kb_root_index_key or task.kb_root_index_key,
+                            _operator_brief_json(scan),
                         ],
                         start_to_close_timeout=timedelta(hours=4),
                         heartbeat_timeout=timedelta(minutes=3),
@@ -3520,6 +3544,7 @@ class RunScanWorkflow:
                                         prior_attempts or None,
                                         artifact_root,
                                         _canary_token,
+                                        _operator_brief_json(scan),
                                     ],
                                     start_to_close_timeout=timedelta(hours=2),
                                     heartbeat_timeout=timedelta(minutes=3),
@@ -4169,6 +4194,7 @@ class RunScanWorkflow:
                 profile_id=scan.profile.id,
                 repo_path=scan_input.repo_path,
                 plugins_active=tuple(scan.profile.plugins_active),
+                operator_brief=list(scan.operator_brief),
             ),
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=self._retry_policy,

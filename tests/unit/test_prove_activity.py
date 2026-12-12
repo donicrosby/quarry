@@ -216,3 +216,40 @@ class TestProveActivity:
 
         assert isinstance(result, dict)
         assert "verdict" in result
+
+
+# ---------------------------------------------------------------------------
+# operator-brief › the brief reaches prove as scrubbed, tagged target content
+# ---------------------------------------------------------------------------
+
+
+def test_operator_brief_renders_in_the_prove_prompt(tmp_path: Path) -> None:
+    from quarry.schemas import BriefDocument
+    from quarry_activities.prove import ProveResponse, prove_impl
+    from quarry_models.mock_client import MockModelClient
+
+    finding = _make_finding()
+    captured: list[Any] = []
+
+    class _Capturing(MockModelClient):
+        def __init__(self) -> None:
+            super().__init__(default=ProveResponse(verdict="inconclusive"))
+
+        def complete_structured(self, request: Any, response_model: Any) -> Any:  # type: ignore[override]
+            captured.append(request.messages)
+            return super().complete_structured(request, response_model)
+
+    prove_impl(
+        finding=finding,
+        repo_path=str(tmp_path),
+        panel={},
+        client=_Capturing(),
+        max_iterations=1,
+        operator_brief=[BriefDocument(name="crash.log", text="OPERATOR_BRIEF_MARKER")],
+    )
+
+    assert captured, "expected at least one model call"
+    user = "\n".join(message.content for message in captured[0] if message.role == "user")
+    start = user.index("<target_content>")
+    end = user.index("</target_content>")
+    assert start < user.index("OPERATOR_BRIEF_MARKER") < end

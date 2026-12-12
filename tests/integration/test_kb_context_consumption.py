@@ -53,6 +53,7 @@ def _kb_recording_hunt_activity(
     scan_seed: int | None = None,
     artifact_root: str | None = None,
     kb_root_index_key: str | None = None,
+    operator_brief_json: str | None = None,
 ) -> dict[str, list[dict[str, object]]]:
     task_dict = cast("dict[str, Any]", task) if isinstance(task, dict) else {}
     with _lock:
@@ -208,6 +209,7 @@ def _never_gapfill_activity(
     kb_root_index_key: str | None = None,
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: list[dict[str, object]] | None = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
     class_gaps: list[str] | None = None,
 ) -> list[dict[str, object]]:

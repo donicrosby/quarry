@@ -38,6 +38,7 @@ def build_scan_manifest(input: BuildScanManifestInput) -> ScanManifest:
         quarry_version=_quarry_version(),
         profile_id=input.profile_id,
         plugins_active=list(input.plugins_active),
+        operator_brief=list(input.operator_brief),
         repo_commit_sha=_repo_commit_sha(Path(input.repo_path)),
         created_at=utc_now(),
     )

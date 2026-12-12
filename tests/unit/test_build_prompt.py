@@ -392,3 +392,73 @@ def test_evidence_chunk_cannot_close_hunt_block() -> None:
 
     assert rendered.messages[1].content.count("</target_content>") == 1
     assert "<\\/target_content>" in rendered.messages[1].content
+
+
+# ---------------------------------------------------------------------------
+# operator-brief › Brief evidence is scrubbed, and the envelope is unchanged
+# ---------------------------------------------------------------------------
+
+
+def _render_hunt_with_chunks(chunks: list[str]) -> Any:
+    from quarry_prompts.build_prompt import build_prompt
+
+    return build_prompt(
+        registry=_get_registry(),
+        role="hunt",
+        name="hunt",
+        version="1.0.0",
+        variables={
+            "vuln_class": "command_injection",
+            "scope": "src/",
+            "entry_points": [],
+            "focus_classes": [],
+            "scope_exclusions": [],
+            "task_prompt": "Trace sources to sinks.",
+            "evidence_chunks": chunks,
+        },
+    )
+
+
+def test_brief_evidence_is_scrubbed_before_render() -> None:
+    """A secret in the brief becomes the scrub placeholder, never the literal."""
+    from quarry.operator_brief import brief_evidence_chunks
+    from quarry.schemas import BriefDocument
+    from quarry_prompts.build_prompt import strip_provenance_header
+
+    secret = "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"
+    brief = [BriefDocument(name="crash.log", text=f"token {secret} leaked into the log")]
+    with_brief = _render_hunt_with_chunks(brief_evidence_chunks(brief, "hunt"))
+    without = _render_hunt_with_chunks([])
+
+    body = "\n".join(message.content for message in with_brief.messages)
+    assert secret not in body
+    assert "[REDACTED_SECRET_" in body
+    assert "operator_brief document 1 [crash.log]" in body
+
+    # The instruction envelope (system message body) is byte-identical.
+    assert (
+        strip_provenance_header(with_brief.messages[0].content)[1]
+        == (strip_provenance_header(without.messages[0].content)[1])
+    )
+    # The developer text ahead of the evidence block is byte-identical too.
+    assert (
+        with_brief.messages[1].content.split("<target_content>")[0]
+        == (without.messages[1].content.split("<target_content>")[0])
+    )
+
+
+def test_the_validator_is_not_a_brief_recipient() -> None:
+    """The brief reaches hunt, gapfill and prove; never the validator.
+
+    operator-brief › The brief reaches hunters and provers, not the validator —
+    the validator judges from the claim alone (adversarial-validation
+    independence), so its prompt builder is never handed the brief at all.
+    """
+    from quarry.operator_brief import BRIEF_RECIPIENT_ROLES, brief_evidence_chunks
+    from quarry.schemas import BriefDocument
+
+    brief = [BriefDocument(name="crash.log", text="heap-buffer-overflow in parse_header")]
+    assert "validate" not in BRIEF_RECIPIENT_ROLES
+    assert brief_evidence_chunks(brief, "validate") == []
+    for role in ("hunt", "gapfill", "prove"):
+        assert brief_evidence_chunks(brief, role), f"{role} must receive the brief"

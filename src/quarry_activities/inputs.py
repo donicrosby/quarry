@@ -14,11 +14,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from quarry.schemas import (
     AuthzMatrixEndpoint,
     AuthzMatrixPersona,
+    BriefDocument,
     BuildCommand,
     CanaryCallback,
     ChangedFile,
     ScopeExclusion,
 )
+
+
+def _empty_brief_documents() -> list[BriefDocument]:
+    return []
 
 
 class CreateSnapshotInput(BaseModel):
@@ -184,6 +189,8 @@ class BuildScanManifestInput(BaseModel):
     repo_path: str
     workspace_id: str = "local"
     plugins_active: tuple[str, ...] = ()
+    # The operator-brief documents the scan ran with (operator-brief capability).
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_brief_documents)
 
 
 class RenderReportOutput(BaseModel):
