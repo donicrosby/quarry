@@ -22,8 +22,8 @@
 - [x] 3.7 Extend the `AgentTask.source` literal with `forced-class-hunt` (`src/quarry/schemas.py`) — proof: `tests/unit/test_coverage_activity.py::test_forced_source_round_trips_persistence` (save/load via `QuarryRepository`) and `::test_forced_source_not_gapfill_hunted` (`compute_cell_coverage`) green; no migration needed (string column).
 
 ## 4. Review
-- [ ] 4.1 Independent review of the spec passes
-- [ ] 4.2 Independent review of the build passes
+- [x] 4.1 Independent review of the spec passes
+- [x] 4.2 Independent review of the build passes
 
 ## 5. Archive
-- [ ] 5.1 Archive through the CLI: `npx -y @fission-ai/openspec@2.2.0 validate class-coverage-floor --strict` then `archive class-coverage-floor --yes` — proof: the CLI's `Change 'class-coverage-floor' archived as …` line and `openspec: OK` after (performed by the landing, which ticks the review boxes once both verdicts are PASS).
+- [x] 5.1 Archive through the CLI: `npx -y @fission-ai/openspec@2.2.0 validate class-coverage-floor --strict` then `archive class-coverage-floor --yes` — proof: the CLI's `Change 'class-coverage-floor' archived as …` line and `openspec: OK` after (performed by the landing, which ticks the review boxes once both verdicts are PASS).
