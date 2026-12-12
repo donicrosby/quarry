@@ -50,24 +50,24 @@
 
 ## 3. Build: real-Chromium session repairs and capture-boundary redaction
 
-- [ ] Repair the evaluate path: `get_dom`/`execute_js` call `Page.evaluate` directly (no
+- [x] Repair the evaluate path: `get_dom`/`execute_js` call `Page.evaluate` directly (no
   `timeout` kwarg); the `execute_js` hard bound moves to the session driver thread. Proof:
   `tests/integration/test_browser_session_e2e.py::test_full_spa_cycle_and_har` on real Chromium
-- [ ] Pin each session to a single-thread driver (`_SessionDriver`, `_ThreadedBrowser`) so
+- [x] Pin each session to a single-thread driver (`_SessionDriver`, `_ThreadedBrowser`) so
   the sync API's thread affinity holds across activity invocations. Proof:
   `tests/integration/test_browser_session_e2e.py::test_session_survives_cross_thread_actions`
-- [ ] Reclaim expired/abandoned sessions: eviction, the put-time sweep, and clear close the
+- [x] Reclaim expired/abandoned sessions: eviction, the put-time sweep, and clear close the
   browser and driver thread. Proof:
   `tests/unit/test_browser_session_activity.py::TestSessionReclamation`
-- [ ] Scrub `get_dom` output through the session scrubber before return. Proof:
+- [x] Scrub `get_dom` output through the session scrubber before return. Proof:
   `TestGetDomScrubbing::test_registered_secret_in_page_text_is_redacted`
-- [ ] Redact credential-header values at the HAR capture boundary (`_CREDENTIAL_HEADERS`,
+- [x] Redact credential-header values at the HAR capture boundary (`_CREDENTIAL_HEADERS`,
   `_record_headers`); re-register session secrets at HAR finalization. Proof:
   `tests/unit/test_playwright_driver.py::TestHarRecorderStructuralRedaction`,
-  `TestLateCredentialRedaction`
-- [ ] Add `--no-zygote` to `CHROMIUM_LAUNCH_ARGS` and the `action_timeout_ms` property.
+  `tests/unit/test_browser_session_activity.py::TestLateCredentialRedaction`
+- [x] Add `--no-zygote` to `CHROMIUM_LAUNCH_ARGS` and the `action_timeout_ms` property.
   Proof: the gated real-Chromium browser suite
-- [ ] Wire the gated real-Chromium suite into the browser CI job and add the `test-browser`
+- [x] Wire the gated real-Chromium suite into the browser CI job and add the `test-browser`
   Taskfile task. Proof: `.github/workflows/ci.yml` browser job, `Taskfile.yml`
 
 ## 4. Build: wedge containment and HAR credential-leak closure
