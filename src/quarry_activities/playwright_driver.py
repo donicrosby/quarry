@@ -49,9 +49,10 @@ import json
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from quarry.schemas import ArtifactKind, ArtifactRef, RedactionStatus
+from quarry.schemas import ArtifactKind, ArtifactRef, RedactionStatus, ScopeExclusion
 from quarry_activities.sandbox import ToolSecurityError
 from quarry_models.redaction import Scrubber
+from quarry_tools.runner import check_exclusion
 
 if TYPE_CHECKING:
     from quarry_artifacts.local import LocalArtifactStore
@@ -289,11 +290,13 @@ class PlaywrightBrowserSession:
         target_port: int = 80,
         headless: bool = True,
         action_timeout_ms: int = DEFAULT_ACTION_TIMEOUT_MS,
+        scope_exclusions: tuple[ScopeExclusion, ...] = (),
     ) -> None:
         self._allowed_hosts = tuple(allowed_hosts)
         self._target_host = target_host
         self._target_port = target_port
         self._timeout_ms = action_timeout_ms
+        self._scope_exclusions: tuple[ScopeExclusion, ...] = tuple(scope_exclusions)
         self._closed = False
         self._sync_api: Any = _load_sync_api()
         self._playwright: Any = None
@@ -551,11 +554,19 @@ class PlaywrightBrowserSession:
 
         Every browser egress point — the route guard, the WebSocket guard, and
         the network-layer redirect guard — funnels through here, so host and
-        scope rules stay in one place.
+        scope rules stay in one place. Scope exclusions are matched with the same
+        route/path-glob semantics as the Layer-4 runner guard
+        (:func:`quarry_tools.runner.check_exclusion`), so a session action that
+        reaches an excluded path is refused exactly as an ``open_url`` would be.
         """
-        host = urlsplit(url).hostname
+        parts = urlsplit(url)
+        host = parts.hostname
         if host is None or host not in self._allowed_hosts:
             return f"host:{host}"
+        if self._scope_exclusions:
+            exclusion = check_exclusion(parts.path or "/", None, list(self._scope_exclusions))
+            if exclusion is not None:
+                return f"scope:{exclusion.kind}:{exclusion.value}"
         return None
 
     def _block(self, url: str) -> None:

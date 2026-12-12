@@ -19,7 +19,7 @@ import importlib
 import re
 from typing import Any, Protocol, runtime_checkable
 
-from quarry.schemas import AuthProfile, BrowserAction, SuccessCheck
+from quarry.schemas import AuthProfile, BrowserAction, ScopeExclusion, SuccessCheck
 from quarry_activities.credentials import (
     CachedCredential,
     CredentialCache,
@@ -64,6 +64,7 @@ def _playwright_browser_factory(
     allowed_hosts: tuple[str, ...] = (),
     target_host: str = "localhost",
     target_port: int = 80,
+    scope_exclusions: tuple[ScopeExclusion, ...] = (),
     **_: Any,
 ) -> BrowserSession:
     """Default factory — builds a real Playwright session, or errors actionably.
@@ -95,6 +96,7 @@ def _playwright_browser_factory(
             allowed_hosts=tuple(allowed_hosts),
             target_host=target_host,
             target_port=target_port,
+            scope_exclusions=tuple(scope_exclusions),
         )
     except BrowserLaunchError as exc:
         msg = (

@@ -140,7 +140,7 @@
   record only the response headers the recorder consumes. Proof:
   `tests/unit/test_playwright_driver.py::TestHarQueryAndResponseHeaderRedaction`,
   `tests/integration/test_browser_session_e2e.py::test_har_redacts_query_values_and_unread_response_headers`
-- [ ] Carry resolved scope exclusions in `BrowserSessionActivityInput` and path-check
+- [x] Carry resolved scope exclusions in `BrowserSessionActivityInput` and path-check
   every routed request in the guard (abort + `blocked_requests`). Proof:
   `tests/unit/test_playwright_driver.py::TestScopeExclusionRouteGuard`,
   `tests/integration/test_browser_session_e2e.py::test_in_session_navigation_to_excluded_path_is_aborted`

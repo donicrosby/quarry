@@ -127,6 +127,15 @@ was rejected where one existed.
     stored evidence. *Residual:* a private *request* header name outside the denylist is
     still not redacted at capture.
 
+17. **Scope exclusions travel into the session and are enforced per request.** The
+    dispatching caller already holds the resolved exclusions (as it holds
+    `allowed_hosts`), so `BrowserSessionActivityInput` carries them and the driver
+    path-checks every request — in-page navigation, clicks, subresources, and redirect
+    hops — with the runner's route/path-glob semantics (`check_exclusion`). Layer 4 only
+    saw `open_url`'s `url`, so requests 2..N of a session escaped the operator's exclusion.
+    *Rejected:* narrowing the spec to "path exclusions apply at `open_url` only" — an
+    exclusion means the whole session.
+
 ## Compatibility
 
 A scan that never calls the tool behaves exactly as today: the tool is opt-in, no scan

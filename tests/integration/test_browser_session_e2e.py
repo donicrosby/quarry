@@ -37,7 +37,7 @@ from typing import Any
 
 import pytest
 
-from quarry.schemas import ArtifactKind, RedactionStatus
+from quarry.schemas import ArtifactKind, RedactionStatus, ScopeExclusion
 from quarry_activities import browser_session as bs
 from quarry_activities.browser_session import (
     BrowserSessionActivityInput,
@@ -828,6 +828,82 @@ def test_har_redacts_query_values_and_unread_response_headers(tmp_path: Path) ->
         assert "X-Session-Id" not in stored_text
         # Route discovery keeps the parameter *name*, only the value goes.
         assert "token" in stored_text
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Scope exclusions (F5): an exclusion must hold for every request a session
+# makes, not only the open_url call that the runner checks.
+# ---------------------------------------------------------------------------
+
+
+def _exclusion_handler() -> type[http.server.BaseHTTPRequestHandler]:
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            if self.path.startswith("/admin"):
+                body = "<html><body><h1>ADMIN PANEL</h1></body></html>"
+            else:
+                body = "<html><body><h1>public</h1></body></html>"
+            data = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return _Handler
+
+
+def test_in_session_navigation_to_excluded_path_is_aborted(tmp_path: Path) -> None:
+    """An in-session JS navigation to an excluded path must be aborted and counted."""
+    _require_browser()
+    host = "127.0.0.1"
+    server = http.server.ThreadingHTTPServer((host, 0), _exclusion_handler())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(server.server_address[1])
+        exclusion = ScopeExclusion(
+            kind="route", value="/admin/*", reason="out of scope", block_dynamic=True
+        )
+        opened = browser_session_impl(
+            _open_input(
+                host,
+                port,
+                tmp_path,
+                url=f"http://{host}:{port}/public",
+                scope_exclusions=(exclusion,),
+            )
+        )
+        assert opened["status"] == "ok"
+        sid = opened["session_id"]
+
+        browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=sid,
+                script=f"location.href = 'http://{host}:{port}/admin/panel'",
+            )
+        )
+        settled = browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=sid,
+                script="() => new Promise((resolve) => setTimeout(resolve, 600))",
+            )
+        )
+        assert "result" in settled, settled
+
+        session = bs._STORE._sessions[sid]  # pyright: ignore[reportPrivateUsage]
+        blocked = session.browser.blocked_requests
+        assert any("/admin/panel" in url for url in blocked), blocked
+        dom = browser_session_impl(BrowserSessionActivityInput(action="get_dom", session_id=sid))
+        assert "ADMIN PANEL" not in dom["text"], dom
     finally:
         server.shutdown()
         server.server_close()

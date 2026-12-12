@@ -80,14 +80,10 @@ close the session's Chromium process.
 ### Requirement: open_url navigates only to allowed hosts
 
 `open_url` SHALL refuse a URL whose host is outside `allowed_hosts` before any
-browser process launches. The driver SHALL host-check every browser request
-(redirects, JS navigation, subresources, fetch/XHR beacons) — including each
-redirect hop of a continued request, which the request-level route guard cannot see,
-via a network-layer guard — and re-assert the final URL's host after navigation.
-WebSocket connections SHALL be host-checked the same way — a WebSocket to a host
-outside `allowed_hosts` SHALL never be bridged to the network — and service workers
-SHALL be blocked so their fetches cannot bypass the guards. An empty `allowed_hosts`
-SHALL refuse every navigation and request.
+browser process launches. The driver SHALL host-check every browser request —
+including each redirect hop, via a network-layer guard — and every WebSocket,
+re-asserting the final URL's host after navigation. Service workers SHALL be
+blocked. An empty `allowed_hosts` SHALL refuse every navigation and request.
 
 #### Scenario: open-url-navigates-to-allowed-host
 
@@ -282,11 +278,9 @@ worker-side only.
 A `capture_har` flag on `open_url` SHALL enable opt-in HAR recording (default off)
 via a route-guard-fed in-memory recorder capturing request/response metadata only —
 never response bodies. On `stop_har` or session eviction the HAR SHALL be scrubbed
-and stored as an `ArtifactRef(kind=har)`. Credential-header values SHALL be replaced
-at capture; URL query-string values SHALL be replaced at capture (parameter names
-survive); only the response headers the recorder consumes SHALL be recorded; cookie,
-`localStorage`, and `sessionStorage` values SHALL be scrubbed through the run
-`Scrubber`.
+and stored as an `ArtifactRef(kind=har)`. Credential headers and URL query-string
+values SHALL be replaced at capture, only consumed response headers SHALL be
+recorded, and session secrets SHALL be scrubbed through the run `Scrubber`.
 
 #### Scenario: har-capture-produces-scrubbed-artifact
 

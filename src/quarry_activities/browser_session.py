@@ -64,6 +64,7 @@ from uuid import uuid4
 
 from temporalio import activity
 
+from quarry.schemas import ScopeExclusion
 from quarry_activities.inputs import BrowserSessionActivityInput
 from quarry_activities.playwright_driver import (
     DEFAULT_ACTION_TIMEOUT_MS,
@@ -538,7 +539,11 @@ _STORE = _SessionStore()
 
 
 def _build_browser_session(
-    *, allowed_hosts: tuple[str, ...], target_host: str, target_port: int
+    *,
+    allowed_hosts: tuple[str, ...],
+    target_host: str,
+    target_port: int,
+    scope_exclusions: tuple[ScopeExclusion, ...] = (),
 ) -> Any:
     """Construct the real Playwright session (patched in unit tests)."""
     from quarry_activities.browser_login import (
@@ -546,7 +551,10 @@ def _build_browser_session(
     )
 
     return _playwright_browser_factory(
-        allowed_hosts=allowed_hosts, target_host=target_host, target_port=target_port
+        allowed_hosts=allowed_hosts,
+        target_host=target_host,
+        target_port=target_port,
+        scope_exclusions=scope_exclusions,
     )
 
 
@@ -668,6 +676,7 @@ def _open_url(inp: BrowserSessionActivityInput) -> dict[str, Any]:
                 allowed_hosts=inp.allowed_hosts,
                 target_host=inp.target_host,
                 target_port=inp.target_port,
+                scope_exclusions=inp.scope_exclusions,
             )
         )
     except Exception as exc:  # noqa: BLE001 - named error, never leak the driver

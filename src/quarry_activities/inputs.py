@@ -17,6 +17,7 @@ from quarry.schemas import (
     BuildCommand,
     CanaryCallback,
     ChangedFile,
+    ScopeExclusion,
 )
 
 
@@ -510,7 +511,9 @@ class BrowserSessionActivityInput(BaseModel):
     at the Temporal boundary.  A single ``action`` dispatches one browser
     operation; ``session_id`` references the session returned by ``open_url``.
     The real headless-Chromium session is created worker-side and never crosses
-    the agent boundary.
+    the agent boundary. ``scope_exclusions`` carries the resolved exclusions the
+    dispatching caller already holds (as it holds ``allowed_hosts``), so every
+    request the session makes — not only ``open_url`` — is path-checked.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -526,6 +529,7 @@ class BrowserSessionActivityInput(BaseModel):
     capture_har: bool = False
     ttl_seconds: int = 300
     allowed_hosts: tuple[str, ...] = ()  # independent Layer-6 enforcement
+    scope_exclusions: tuple[ScopeExclusion, ...] = ()  # independent Layer-4 enforcement
     artifact_store_path: str = ""  # path for LocalArtifactStore
     scan_id: str = ""
     target_host: str = "localhost"

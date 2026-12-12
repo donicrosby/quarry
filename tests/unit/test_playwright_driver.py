@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from quarry.schemas import ArtifactKind, RedactionStatus
+from quarry.schemas import ArtifactKind, RedactionStatus, ScopeExclusion
 from quarry_activities.sandbox import ContainerSandbox, ToolSecurityError
 from quarry_artifacts.local import LocalArtifactStore
 from quarry_models.redaction import Scrubber
@@ -663,3 +663,57 @@ class TestGuardWiring:
             {"requestId": "1", "request": {"url": "http://evil.example.com/beacon"}}
         )
         assert session.blocked_requests == ["http://evil.example.com/beacon"]
+
+
+def _route_exclusion(value: str = "/admin/*", *, block_dynamic: bool = True) -> ScopeExclusion:
+    return ScopeExclusion(
+        kind="route", value=value, reason="out of scope", block_dynamic=block_dynamic
+    )
+
+
+class TestScopeExclusionRouteGuard:
+    """F5: a scope exclusion must hold for every request, not only open_url."""
+
+    def test_route_guard_aborts_an_excluded_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch, scope_exclusions=(_route_exclusion(),))
+        guard = context.route_handlers[0][1]
+        route = _GuardRoute(_GuardRequest("http://localhost/admin/panel"))
+        guard(route)
+        assert route.aborted is True
+        assert "http://localhost/admin/panel" in session.blocked_requests
+
+    def test_route_guard_allows_a_non_excluded_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch, scope_exclusions=(_route_exclusion(),))
+        guard = context.route_handlers[0][1]
+        route = _GuardRoute(_GuardRequest("http://localhost/public"))
+        guard(route)
+        assert route.continued is True
+        assert session.blocked_requests == []
+
+    def test_network_guard_fails_an_excluded_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch, scope_exclusions=(_route_exclusion(),))
+        handler = context.cdp.handlers["Fetch.requestPaused"]
+        handler({"requestId": "1", "request": {"url": "http://localhost/admin/panel"}})
+        assert ("Fetch.failRequest", {"requestId": "1", "errorReason": "BlockedByClient"}) in (
+            context.cdp.sent
+        )
+        assert "http://localhost/admin/panel" in session.blocked_requests
+
+    def test_path_glob_exclusion_is_matched(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        exclusion = ScopeExclusion(
+            kind="path_glob", value="/admin/*", reason="source tree", block_dynamic=True
+        )
+        session, context = _fake_session(monkeypatch, scope_exclusions=(exclusion,))
+        route = _GuardRoute(_GuardRequest("http://localhost/admin/panel"))
+        context.route_handlers[0][1](route)
+        assert route.aborted is True
+        assert "http://localhost/admin/panel" in session.blocked_requests
+
+    def test_non_dynamic_exclusion_is_ignored(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(
+            monkeypatch, scope_exclusions=(_route_exclusion(block_dynamic=False),)
+        )
+        route = _GuardRoute(_GuardRequest("http://localhost/admin/panel"))
+        context.route_handlers[0][1](route)
+        assert route.continued is True
+        assert session.blocked_requests == []
