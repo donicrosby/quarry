@@ -4,6 +4,7 @@
 Before exploitation, an agent explores the authorized running target to build a live attack map correlated with the code. This capability defines that live reconnaissance: it feeds the exploitation loop and only runs when live traffic is authorized; unexploited surface is not itself a finding. Live reconnaissance mirrors the recon phase of the Shannon reference pentester.
 
 ## Requirements
+
 ### Requirement: Agentic live reconnaissance of the running target
 
 An agent SHALL explore the authorized running target and produce a live attack map —
@@ -34,3 +35,22 @@ its own; unexploited surface is reconnaissance, not a vulnerability.
 - **THEN** the exploitation loop consumes it to select and attempt exploits
 - **AND** map entries with no confirmed exploit do not appear as findings
 
+### Requirement: Live attack-map entries carry their source
+
+Every `LiveAttackMapEntry` SHALL carry a `source` field distinguishing entries
+derived from code analysis (`code_analysis`) from entries discovered by a live
+crawler (`crawl`). Code-analysis entries SHALL default to `code_analysis` so
+existing producers are unchanged, and merging crawl entries SHALL NOT discard
+the code correlation (`code_file` / `code_function`) of a code-analysis entry.
+
+#### Scenario: crawl-derived entries are attributed
+
+- **WHEN** a crawler produces attack-map entries and they are merged with
+  code-analysis entries
+- **THEN** each entry reports whether it came from `crawl` or `code_analysis`
+
+#### Scenario: merge preserves code correlation
+
+- **WHEN** a crawl entry and a code-analysis entry share a method and path
+- **THEN** the merged entry keeps the code-analysis entry's `code_file` and
+  `code_function` while recording that a crawl also reached it
