@@ -20,7 +20,7 @@ queue using the browser-capable `quarry-dynamic` worker image.
 | 4 — scope exclusion | `browser_session ∈ ToolRunner._DYNAMIC_TOOLS`; an excluded target is refused before dispatch. |
 | 5 — role gate | `roles` above. |
 | 5.5 — allowed hosts | `ToolRunner._check_allowed_hosts` extracts the host from `url`, fail-closed (empty allowlist blocks all calls). |
-| 6 — network containment | The `quarry-dynamic` worker runs Chromium inside the egress-restricted sandbox; `PlaywrightBrowserSession` additionally host-checks **every** browser request via `context.route` (redirects, JS navigation, subresources, fetch/XHR beacons) and re-asserts the final URL host after navigation. |
+| 6 — network containment | Chromium is launched directly by the worker (`chromium.launch()`); no egress-restricted sandbox wraps it — the request guards below **are** the network guard. `PlaywrightBrowserSession` host-checks **every** browser request via `context.route` (redirects, JS navigation, subresources, fetch/XHR beacons), host-checks WebSockets via `context.route_web_socket` (a non-allowlisted socket is never bridged to the network), blocks service workers (`service_workers="block"`), disables non-proxied WebRTC at launch, and re-asserts the final URL host after navigation. |
 
 ## Input schema
 

@@ -82,8 +82,10 @@ close the session's Chromium process.
 `open_url` SHALL refuse a URL whose host is outside `allowed_hosts` before any
 browser process launches. The driver SHALL host-check every browser request
 (redirects, JS navigation, subresources, fetch/XHR beacons) and re-assert the final
-URL's host after navigation. An empty `allowed_hosts` SHALL refuse every navigation
-and request.
+URL's host after navigation. WebSocket connections SHALL be host-checked the same
+way — a WebSocket to a host outside `allowed_hosts` SHALL never be bridged to the
+network — and service workers SHALL be blocked so their fetches cannot bypass the
+guards. An empty `allowed_hosts` SHALL refuse every navigation and request.
 
 #### Scenario: open-url-navigates-to-allowed-host
 
@@ -104,6 +106,18 @@ and request.
   beacon) to a host outside `allowed_hosts`
 - **THEN** the `context.route` guard aborts the request before egress and records it
   in `blocked_requests`
+
+#### Scenario: websocket-to-a-disallowed-host-is-never-bridged
+
+- **WHEN** a loaded page opens a WebSocket to a host outside `allowed_hosts`
+- **THEN** the WebSocket is never bridged to the network (zero bytes reach that host)
+- **AND** its URL is recorded in `blocked_requests`
+
+#### Scenario: service-workers-are-blocked
+
+- **WHEN** a page attempts to register a service worker
+- **THEN** the context refuses registration, so no service-worker fetch can bypass
+  the request guards
 
 #### Scenario: post-navigation-assertion-refuses-redirect-out
 

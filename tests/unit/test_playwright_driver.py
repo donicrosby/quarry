@@ -379,3 +379,211 @@ class TestPlaywrightBrowserSession:
         session.close()
         assert browser.is_connected() is False
         session.close()  # idempotent — safe from a sandbox-deadline finally block
+
+
+# ---------------------------------------------------------------------------
+# Browser-independent: guard wiring against a fake Playwright sync API
+# (no browser needed). Covers the WebSocket guard, the blocked service-worker
+# surface, and the network-layer redirect guard.
+# ---------------------------------------------------------------------------
+
+
+class _GuardRequest:
+    def __init__(self, url: str, method: str = "GET", navigation: bool = False) -> None:
+        self.url = url
+        self.method = method
+        self._navigation = navigation
+
+    def is_navigation_request(self) -> bool:
+        return self._navigation
+
+
+class _GuardRoute:
+    """A route handle recording how the guard disposed of it."""
+
+    def __init__(self, request: _GuardRequest, response: Any = None) -> None:
+        self.request = request
+        self._response = response
+        self.aborted = False
+        self.continued = False
+        self.fulfilled = False
+
+    def abort(self) -> None:
+        self.aborted = True
+
+    def continue_(self, **_: Any) -> None:
+        self.continued = True
+
+    def fetch(self, **_: Any) -> Any:
+        return self._response
+
+    def fulfill(self, **_: Any) -> None:
+        self.fulfilled = True
+
+
+class _FakeWebSocket:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.connected = False
+        self.closed = False
+
+    def connect_to_server(self) -> _FakeWebSocket:
+        self.connected = True
+        return self
+
+    def close(self, **_: Any) -> None:
+        self.closed = True
+
+
+class _FakeCDPSession:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, Any]] = []
+        self.handlers: dict[str, Any] = {}
+
+    def send(self, method: str, params: Any = None) -> None:
+        self.sent.append((method, params))
+
+    def on(self, event: str, handler: Any) -> None:
+        self.handlers[event] = handler
+
+
+class _FakeContext:
+    def __init__(self) -> None:
+        self.route_handlers: list[tuple[str, Any]] = []
+        self.ws_handlers: list[tuple[str, Any]] = []
+        self.new_context_kwargs: dict[str, Any] = {}
+        self.cdp = _FakeCDPSession()
+        self.closed = False
+
+    def route(self, pattern: str, handler: Any) -> None:
+        self.route_handlers.append((pattern, handler))
+
+    def route_web_socket(self, pattern: str, handler: Any) -> None:
+        self.ws_handlers.append((pattern, handler))
+
+    def new_page(self) -> Any:
+        return object()
+
+    def new_cdp_session(self, page: Any) -> _FakeCDPSession:  # noqa: ARG002
+        return self.cdp
+
+    def cookies(self) -> list[Any]:
+        return []
+
+    def storage_state(self) -> dict[str, Any]:
+        return {"cookies": [], "origins": []}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeBrowserObj:
+    def __init__(self) -> None:
+        self.context = _FakeContext()
+
+    def new_context(self, **kwargs: Any) -> _FakeContext:
+        self.context.new_context_kwargs = kwargs
+        return self.context
+
+    def close(self) -> None:
+        return
+
+
+class _FakeChromium:
+    def __init__(self) -> None:
+        self.browser = _FakeBrowserObj()
+        self.launch_kwargs: dict[str, Any] = {}
+
+    def launch(self, **kwargs: Any) -> _FakeBrowserObj:
+        self.launch_kwargs = kwargs
+        return self.browser
+
+
+class _FakePlaywright:
+    def __init__(self) -> None:
+        self.chromium = _FakeChromium()
+
+    def stop(self) -> None:
+        return
+
+
+class _FakeSyncApi:
+    class TimeoutError(Exception):
+        pass
+
+    def __init__(self) -> None:
+        self.playwright = _FakePlaywright()
+
+    def sync_playwright(self) -> Any:
+        class _Starter:
+            def __init__(self, pw: _FakePlaywright) -> None:
+                self._pw = pw
+
+            def start(self) -> _FakePlaywright:
+                return self._pw
+
+        return _Starter(self.playwright)
+
+
+def _fake_session(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> tuple[Any, _FakeContext]:
+    """Build a PlaywrightBrowserSession backed by the fake sync API."""
+    from quarry_activities import playwright_driver as pd
+
+    api = _FakeSyncApi()
+    monkeypatch.setattr(pd, "_load_sync_api", lambda: api)
+    session = pd.PlaywrightBrowserSession(allowed_hosts=("localhost",), **kwargs)
+    return session, api.playwright.chromium.browser.context
+
+
+class TestGuardWiring:
+    def test_context_blocks_service_workers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _session, context = _fake_session(monkeypatch)
+        assert context.new_context_kwargs.get("service_workers") == "block"
+
+    def test_launch_disables_non_proxied_webrtc(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from quarry_activities import playwright_driver as pd
+
+        api = _FakeSyncApi()
+        monkeypatch.setattr(pd, "_load_sync_api", lambda: api)
+        pd.PlaywrightBrowserSession(allowed_hosts=("localhost",))
+        args = api.playwright.chromium.launch_kwargs.get("args", [])
+        assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+
+    def test_websocket_route_is_registered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _session, context = _fake_session(monkeypatch)
+        assert [pattern for pattern, _ in context.ws_handlers] == ["**/*"]
+
+    def test_disallowed_websocket_is_not_bridged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch)
+        handler = context.ws_handlers[0][1]
+        ws = _FakeWebSocket("ws://evil.example.com/socket")
+        handler(ws)
+        assert ws.connected is False, "a disallowed WebSocket must never reach the network"
+        assert "ws://evil.example.com/socket" in session.blocked_requests
+
+    def test_allowed_websocket_is_bridged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch)
+        handler = context.ws_handlers[0][1]
+        ws = _FakeWebSocket("ws://localhost:8000/socket")
+        handler(ws)
+        assert ws.connected is True
+        assert session.blocked_requests == []
+
+    def test_route_guard_aborts_and_counts_a_disallowed_host(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session, context = _fake_session(monkeypatch)
+        guard = context.route_handlers[0][1]
+        route = _GuardRoute(_GuardRequest("http://evil.example.com/beacon"))
+        guard(route)
+        assert route.aborted is True
+        assert "http://evil.example.com/beacon" in session.blocked_requests
+
+    def test_route_guard_continues_an_allowed_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch)
+        guard = context.route_handlers[0][1]
+        route = _GuardRoute(_GuardRequest("http://localhost/x"))
+        guard(route)
+        assert route.continued is True
+        assert route.aborted is False
+        assert session.blocked_requests == []

@@ -28,6 +28,7 @@ import http.server
 import json
 import os
 import signal
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -553,3 +554,118 @@ def test_clean_har_is_stamped_not_required(leak_server: tuple[str, int], tmp_pat
     stored_text = Path(artifact["uri"].removeprefix("file://")).read_text()
     assert artifact["redaction_status"] == RedactionStatus.NOT_REQUIRED.value
     assert "REDACTED" not in stored_text
+
+
+# ---------------------------------------------------------------------------
+# WebSocket egress (F2): context.route does not intercept WebSockets, so a page's
+# new WebSocket() to a disallowed host must be stopped by the WebSocket guard —
+# proven at the wire, not at the API.
+# ---------------------------------------------------------------------------
+
+
+class _WireListener:
+    """Raw TCP listener on the loopback alias 127.0.0.2.
+
+    Records every byte a disallowed host actually receives. A connection that
+    reaches this listener means an egress the guard failed to stop.
+    """
+
+    def __init__(self) -> None:
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.2", 0))
+        self.port = int(self._sock.getsockname()[1])
+        self._sock.listen(8)
+        self._sock.settimeout(0.2)
+        self.received: list[bytes] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except (socket.timeout, OSError):
+                continue
+            conn.settimeout(1.0)
+            with contextlib.suppress(OSError):
+                self.received.append(conn.recv(4096))
+            with contextlib.suppress(OSError):
+                conn.close()
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with contextlib.suppress(OSError):
+            self._sock.close()
+
+
+@pytest.fixture()
+def wire_listener() -> Iterator[_WireListener]:
+    listener = _WireListener()
+    listener.start()
+    try:
+        yield listener
+    finally:
+        listener.stop()
+
+
+def _ws_attempt_handler(wire_port: int) -> type[http.server.BaseHTTPRequestHandler]:
+    """A page that opens a WebSocket to the disallowed loopback alias."""
+    html = (
+        "<!doctype html><html><body><h1>ws</h1><script>\n"
+        "try {\n"
+        f"  window.__ws = new WebSocket('ws://127.0.0.2:{wire_port}/ws');\n"
+        "} catch (e) {}\n"
+        "</script></body></html>"
+    )
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            data = html.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return _Handler
+
+
+def test_disallowed_websocket_reaches_no_wire(
+    wire_listener: _WireListener, tmp_path: Path
+) -> None:
+    """A page's WebSocket to a disallowed host must put zero bytes on the wire."""
+    _require_browser()
+    host = "127.0.0.1"
+    server = http.server.ThreadingHTTPServer((host, 0), _ws_attempt_handler(wire_listener.port))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(server.server_address[1])
+        opened = browser_session_impl(_open_input(host, port, tmp_path))
+        assert opened["status"] == "ok"
+        sid = opened["session_id"]
+        settled = browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=sid,
+                script="() => new Promise((resolve) => setTimeout(resolve, 600))",
+            )
+        )
+        assert "result" in settled, settled
+        time.sleep(0.3)
+        assert wire_listener.received == [], (
+            f"WebSocket to a disallowed host egressed: {wire_listener.received!r}"
+        )
+        session = bs._STORE._sessions[sid]  # pyright: ignore[reportPrivateUsage]
+        blocked = session.browser.blocked_requests
+        assert any("127.0.0.2" in url for url in blocked), blocked
+    finally:
+        server.shutdown()
+        server.server_close()

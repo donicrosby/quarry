@@ -94,6 +94,17 @@ was rejected where one existed.
     at `open_url` (the reviewed leak) and relying on the finalize-time pass (covers stored
     HAR only, not live agent output).
 
+14. **WebSockets are guarded separately; service workers are blocked; WebRTC is disabled at
+    launch.** `context.route` does not intercept WebSocket connections, so a page's
+    `new WebSocket("ws://<disallowed>/")` reached the wire. `context.route_web_socket("**/*")`
+    never bridges a non-allowlisted socket — a routed WebSocket only reaches the network
+    through `connect_to_server` — which is proven at the wire (zero bytes). Service workers
+    are blocked at the context (`service_workers="block"`) so their fetches cannot bypass
+    the guards, and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` removes the
+    WebRTC channel (which Playwright does not route) as an egress path. *Rejected:* relying
+    on the pinned headless shell, where service-worker registration happened to be inert —
+    a build accident, not a guard.
+
 ## Compatibility
 
 A scan that never calls the tool behaves exactly as today: the tool is opt-in, no scan

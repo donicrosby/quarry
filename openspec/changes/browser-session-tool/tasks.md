@@ -128,7 +128,7 @@
   `open_url`/finalize registrations. Proof:
   `tests/unit/test_browser_session_activity.py::TestLateMintRegistration`,
   `tests/integration/test_browser_session_e2e.py::test_late_minted_secrets_do_not_reach_the_agent`
-- [ ] Abort WebSocket connections whose URL host is outside `allowed_hosts`
+- [x] Abort WebSocket connections whose URL host is outside `allowed_hosts`
   (`context.route_web_socket`), count them in `blocked_requests`, and set
   `service_workers="block"` on the context. Proof:
   `tests/integration/test_browser_session_e2e.py::test_disallowed_websocket_reaches_no_wire`

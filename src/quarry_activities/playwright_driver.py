@@ -17,7 +17,10 @@ Security posture (defense-in-depth, never the primary gate):
   ``allowed_hosts`` — covering redirects, JS-driven navigation, subresource
   loads, and ``fetch``/XHR exfiltration beacons that ``_validate_host`` cannot
   see — and :meth:`PlaywrightBrowserSession.navigate` re-asserts the final URL's
-  host after a redirect chain settles.
+  host after a redirect chain settles. WebSockets are guarded separately
+  (:meth:`PlaywrightBrowserSession._web_socket_guard`), since ``context.route``
+  does not intercept them, and service workers are blocked at the context so
+  their fetches cannot bypass routing.
 - Every page operation carries a per-action timeout
   (:class:`BrowserActionTimeoutError` on expiry) and ``close`` is idempotent so it
   is safe from a ``finally`` block during sandbox-deadline handling.
@@ -114,7 +117,17 @@ def _validate_host(url: str, allowed_hosts: tuple[str, ...]) -> None:
 #: the fork-server shortcut is skipped. Verified against real Chromium in the
 #: sandboxed worker environment: without it ``Page.evaluate``/``fill`` crash,
 #: with it the whole browser suite passes.
-CHROMIUM_LAUNCH_ARGS: tuple[str, ...] = ("--disable-dev-shm-usage", "--no-zygote")
+#:
+#: ``--force-webrtc-ip-handling-policy=disable_non_proxied_udp`` forces WebRTC
+#: through a proxy (none is configured), so the WebRTC data-channel/STUN/TURN
+#: channel — which, like WebSockets, ``context.route`` does not intercept — is
+#: not a usable egress path. The HTTP/WebSocket guards cannot see WebRTC, so the
+#: browser is launched with it disabled rather than routed.
+CHROMIUM_LAUNCH_ARGS: tuple[str, ...] = (
+    "--disable-dev-shm-usage",
+    "--no-zygote",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
 
 
 #: Request/response headers whose values are credentials or session material.
@@ -254,7 +267,7 @@ class PlaywrightBrowserSession:
             self._browser = self._playwright.chromium.launch(
                 headless=headless, args=list(CHROMIUM_LAUNCH_ARGS)
             )
-            self._context = self._browser.new_context()
+            self._context = self._browser.new_context(service_workers="block")
             self._page = self._context.new_page()
             # Request-level host enforcement: every request (document, redirect,
             # subresource, fetch/XHR beacon) is host-checked before it leaves the
@@ -262,6 +275,11 @@ class PlaywrightBrowserSession:
             # ``navigate``; a 302 to a disallowed host, JS navigation, and exfil
             # beacons would otherwise be invisible to it.
             self._context.route("**/*", self._route_guard)
+            # ``context.route`` does not intercept WebSockets: a page's
+            # ``new WebSocket("ws://<disallowed>/")`` reaches the wire otherwise.
+            # A routed socket is never bridged to the network unless the handler
+            # calls ``connect_to_server``, so a refused socket is inert.
+            self._context.route_web_socket("**/*", self._web_socket_guard)
         except Exception as exc:  # noqa: BLE001 - any launch failure is actionable
             self._shutdown()
             msg = (
@@ -406,9 +424,8 @@ class PlaywrightBrowserSession:
         only) via ``route.fetch`` and replayed with ``route.fulfill``.
         """
         url = str(route.request.url)
-        host = urlsplit(url).hostname
-        if host is None or host not in self._allowed_hosts:
-            self.blocked_requests.append(url)
+        if self._refusal_reason(url) is not None:
+            self._block(url)
             route.abort()
             return
         recorder = self._har_recorder
@@ -422,6 +439,45 @@ class PlaywrightBrowserSession:
             return
         recorder.record(route.request, response)
         route.fulfill(response=response)
+
+    def _web_socket_guard(self, web_socket: Any) -> None:
+        """Refuse a WebSocket whose URL host is outside ``allowed_hosts`` (Layer 6).
+
+        ``context.route`` does not intercept WebSocket connections, so without
+        this a page's ``new WebSocket("ws://<disallowed>/")`` opens a live
+        bidirectional exfiltration channel. A routed WebSocket is never bridged
+        to the network unless the handler calls ``connect_to_server``, so a
+        refused socket carries zero bytes; it is recorded in
+        ``blocked_requests`` like any other refused request.
+        """
+        url = str(web_socket.url)
+        if self._refusal_reason(url) is not None:
+            self._block(url)
+            return
+        with contextlib.suppress(Exception):
+            web_socket.connect_to_server()
+
+    def _refusal_reason(self, url: str) -> str | None:
+        """Return why *url* must not be requested, or ``None`` when it passes.
+
+        Every browser egress point — the route guard, the WebSocket guard, and
+        the network-layer redirect guard — funnels through here, so host and
+        scope rules stay in one place.
+        """
+        host = urlsplit(url).hostname
+        if host is None or host not in self._allowed_hosts:
+            return f"host:{host}"
+        return None
+
+    def _block(self, url: str) -> None:
+        """Record a refused request URL once.
+
+        The route guard and the network-layer guard both observe the same
+        request; recording by URL keeps ``blocked_requests`` a count of distinct
+        refused requests rather than of guards that fired.
+        """
+        if url not in self.blocked_requests:
+            self.blocked_requests.append(url)
 
     def _page_op(self, op: Any, *args: Any) -> Any:
         """Run a Playwright page operation under the per-action timeout."""
