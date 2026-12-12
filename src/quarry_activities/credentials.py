@@ -114,6 +114,10 @@ class TotpProvider:
 # ---------------------------------------------------------------------------
 
 
+class AuthCredentialMissingError(ValueError):
+    """Raised when a named auth profile cannot produce a credential."""
+
+
 @dataclass
 class CachedCredential:
     """A resolved credential held in memory for the lifetime of one scan."""
@@ -441,6 +445,8 @@ def resolve_credentials(
 
         # Extract the token from the response body.
         token = _extract_from_response(response.text, profile.login.extract)
+        if not token:
+            return None
         scrubber.register_secret(token)
 
         header_name, header_value = _inject_as_header(

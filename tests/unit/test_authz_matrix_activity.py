@@ -37,6 +37,10 @@ from quarry_artifacts.local import LocalArtifactStore
 Handler = Callable[[HttpRequestSpec], "tuple[int, str] | Exception"]
 
 
+class AuthCredentialMissingError(ValueError):
+    """Local refusal stub for exercising the matrix's existing ValueError path."""
+
+
 class _FakeHttpRequest:
     """Stand-in for ``http_request_activity``: records the specs it receives."""
 
@@ -188,6 +192,29 @@ async def test_transport_error_is_recorded_and_matrix_continues(
     assert "ConnectionError" in by_path["/boom"].error
     assert by_path["/boom"].status_code is None
     # The remaining endpoint is still probed.
+    assert by_path["/fine"].status_code == 200
+
+
+async def test_matrix_records_credential_refusal_as_error_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(spec: HttpRequestSpec) -> tuple[int, str] | Exception:
+        if spec.path == "/refused":
+            return AuthCredentialMissingError("no credential")
+        return (200, "ok")
+
+    _patch(monkeypatch, handler)
+    inp = _input(
+        tmp_path,
+        [_endpoint("GET", "/refused"), _endpoint("GET", "/fine")],
+        [_persona("user", "user-token")],
+    )
+
+    result = await authz_matrix_activity(inp)
+
+    by_path = {row.endpoint_path: row.cells[0] for row in result.rows}
+    assert by_path["/refused"].status_code is None
+    assert by_path["/refused"].error == "AuthCredentialMissingError: no credential"
     assert by_path["/fine"].status_code == 200
 
 

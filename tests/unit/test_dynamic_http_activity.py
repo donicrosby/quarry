@@ -19,9 +19,16 @@ import httpx
 import pytest
 
 from quarry.schemas import (
+    AuthProfile,
+    AuthProfileKind,
+    AuthProfileSet,
+    CredentialExtract,
     HttpRequestSpec,
     HttpResponseCapture,
+    LoginStep,
     RedactionStatus,
+    SecretRef,
+    SessionTokenAnalysisResult,
     TargetEndpoint,
 )
 from quarry_activities.dynamic_http import (
@@ -58,6 +65,54 @@ def _make_input(
         candidate_finding_id="finding-001",
         auth_profile_set_json=auth_profile_set_json,
     )
+
+
+def _make_named_auth_input(
+    tmp_path: Path,
+    *,
+    profile: AuthProfile | None = None,
+    profiles: list[AuthProfile] | None = None,
+    auth_profile_set_configured: bool = True,
+    auth_profile: str | None = "named-profile",
+) -> HttpRequestActivityInput:
+    auth_set = AuthProfileSet(
+        profiles=profiles if profiles is not None else ([profile] if profile else [])
+    )
+    spec = HttpRequestSpec(method="GET", path="/protected", auth_profile=auth_profile)
+    endpoint = TargetEndpoint(host="localhost", port=9000)
+    return HttpRequestActivityInput(
+        spec_json=spec.model_dump_json(),
+        target_endpoint_json=endpoint.model_dump_json(),
+        allowed_hosts=("localhost",),
+        artifact_store_path=str(tmp_path),
+        scan_id="scan-auth-refusal",
+        candidate_finding_id="finding-auth-refusal",
+        auth_profile_set_json=(auth_set.model_dump_json() if auth_profile_set_configured else None),
+    )
+
+
+def _assert_session_analysis_matches_auth_capture(
+    capture: HttpResponseCapture,
+    analyze: MagicMock,
+) -> None:
+    if capture.auth_credential_injected:
+        analyze.assert_called_once()
+        assert capture.session_token_analysis is not None
+    else:
+        analyze.assert_not_called()
+        assert capture.session_token_analysis is None
+
+
+async def _assert_auth_refused_before_egress(inp: HttpRequestActivityInput, tmp_path: Path) -> None:
+    response = _make_mock_response("must not be observed")
+    with patch("quarry_activities.dynamic_http.httpx") as mock_httpx:
+        client = _setup_mock_httpx(mock_httpx, response)
+        with pytest.raises(ValueError) as exc_info:
+            await http_request_activity(inp)
+
+    assert type(exc_info.value).__name__ == "AuthCredentialMissingError"
+    client.send.assert_not_called()
+    assert not (tmp_path / inp.scan_id).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +331,170 @@ async def test_activity_injects_bearer_auth_header(
 
     call_kwargs = mock_client.build_request.call_args.kwargs
     assert call_kwargs["headers"].get("Authorization") == "Bearer test-bearer-token-xyz"
+
+
+@pytest.mark.asyncio
+async def test_named_profile_with_no_set_is_refused_before_egress(tmp_path: Path) -> None:
+    inp = _make_named_auth_input(tmp_path, auth_profile_set_configured=False)
+    await _assert_auth_refused_before_egress(inp, tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_named_profile_absent_from_set_is_refused_before_egress(tmp_path: Path) -> None:
+    inp = _make_named_auth_input(
+        tmp_path,
+        profiles=[AuthProfile(name="other", kind=AuthProfileKind.BEARER)],
+    )
+    await _assert_auth_refused_before_egress(inp, tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile_set_json",
+    ["{}", "null", "not-json"],
+    ids=["empty-object", "null-json", "malformed-json"],
+)
+async def test_unresolvable_profile_set_is_refused_before_egress(
+    tmp_path: Path, profile_set_json: str
+) -> None:
+    original = _make_named_auth_input(tmp_path)
+    inp = HttpRequestActivityInput(
+        spec_json=original.spec_json,
+        target_endpoint_json=original.target_endpoint_json,
+        allowed_hosts=original.allowed_hosts,
+        artifact_store_path=original.artifact_store_path,
+        scan_id=original.scan_id,
+        candidate_finding_id=original.candidate_finding_id,
+        auth_profile_set_json=profile_set_json,
+    )
+    await _assert_auth_refused_before_egress(inp, tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_empty_profile_name_is_refused_before_egress(tmp_path: Path) -> None:
+    inp = _make_named_auth_input(
+        tmp_path,
+        profile=AuthProfile(name="", kind=AuthProfileKind.BEARER),
+        auth_profile="",
+    )
+    await _assert_auth_refused_before_egress(inp, tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile",
+    [
+        AuthProfile(name="named-profile", kind=AuthProfileKind.BEARER),
+        AuthProfile(name="named-profile", kind=AuthProfileKind.BASIC),
+        AuthProfile(name="named-profile", kind=AuthProfileKind.STATIC_HEADER),
+        AuthProfile(name="named-profile", kind=AuthProfileKind.COOKIE),
+        AuthProfile(name="named-profile", kind=AuthProfileKind.LOGIN_FLOW),
+    ],
+    ids=["bearer", "basic", "static-header", "cookie", "login-flow"],
+)
+async def test_profile_without_secret_or_login_is_refused_before_egress(
+    tmp_path: Path, profile: AuthProfile
+) -> None:
+    await _assert_auth_refused_before_egress(
+        _make_named_auth_input(tmp_path, profile=profile), tmp_path
+    )
+
+
+@pytest.mark.asyncio
+async def test_browser_login_profile_is_refused_before_egress(tmp_path: Path) -> None:
+    profile = AuthProfile(name="named-profile", kind=AuthProfileKind.BROWSER_LOGIN)
+    await _assert_auth_refused_before_egress(
+        _make_named_auth_input(tmp_path, profile=profile), tmp_path
+    )
+
+
+@pytest.mark.asyncio
+async def test_empty_extracted_token_is_refused_before_egress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARRY_TEST_EMPTY_TOKEN_PASSWORD", "login-password")
+    profile = AuthProfile(
+        name="named-profile",
+        kind=AuthProfileKind.LOGIN_FLOW,
+        login=LoginStep(
+            path="/login",
+            field_template={"password": "${secret:QUARRY_TEST_EMPTY_TOKEN_PASSWORD}"},
+            extract=CredentialExtract(from_json="$.token", inject_as="bearer"),
+        ),
+    )
+    inp = _make_named_auth_input(tmp_path, profile=profile)
+    login_response = MagicMock()
+    login_response.text = '{"token": ""}'
+    with (
+        patch("quarry_activities.credentials.httpx") as login_httpx,
+        patch("quarry_activities.dynamic_http.httpx") as request_httpx,
+    ):
+        login_client = MagicMock()
+        login_httpx.Client.return_value.__enter__ = MagicMock(return_value=login_client)
+        login_httpx.Client.return_value.__exit__ = MagicMock(return_value=False)
+        login_client.post.return_value = login_response
+        request_client = _setup_mock_httpx(request_httpx, _make_mock_response("no egress"))
+        with pytest.raises(ValueError) as exc_info:
+            await http_request_activity(inp)
+
+    assert type(exc_info.value).__name__ == "AuthCredentialMissingError"
+    login_client.post.assert_called_once()
+    request_httpx.Client.assert_not_called()
+    request_client.send.assert_not_called()
+    assert not (tmp_path / inp.scan_id).exists()
+
+
+@pytest.mark.asyncio
+async def test_produced_credential_is_sent_and_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUARRY_TEST_CAPTURE_TOKEN", "capture-token")
+    profile = AuthProfile(
+        name="named-profile",
+        kind=AuthProfileKind.BEARER,
+        secret_ref=SecretRef(env="QUARRY_TEST_CAPTURE_TOKEN"),
+    )
+    inp = _make_named_auth_input(tmp_path, profile=profile)
+    mock_response = _make_mock_response('{"token":"response-token"}')
+    with (
+        patch("quarry_activities.dynamic_http.httpx") as mock_httpx,
+        patch("quarry_activities.dynamic_http.analyze_session_tokens") as analyze,
+    ):
+        analyze.return_value = SessionTokenAnalysisResult(findings=[])
+        client = _setup_mock_httpx(mock_httpx, mock_response)
+        capture = await http_request_activity(inp)
+
+    assert (
+        client.build_request.call_args.kwargs["headers"]["Authorization"] == "Bearer capture-token"
+    )
+    assert capture.auth_credential_injected is True
+    _assert_session_analysis_matches_auth_capture(capture, analyze)
+
+
+@pytest.mark.asyncio
+async def test_no_profile_named_is_unchanged(tmp_path: Path) -> None:
+    inp = _make_named_auth_input(tmp_path, auth_profile=None)
+    mock_response = _make_mock_response("ordinary response")
+    with (
+        patch("quarry_activities.dynamic_http.httpx") as mock_httpx,
+        patch("quarry_activities.dynamic_http.analyze_session_tokens") as analyze,
+    ):
+        client = _setup_mock_httpx(mock_httpx, mock_response)
+        capture = await http_request_activity(inp)
+
+    client.send.assert_called_once()
+    assert capture.auth_credential_injected is False
+    _assert_session_analysis_matches_auth_capture(capture, analyze)
+
+
+def test_legacy_capture_defaults_not_injected() -> None:
+    capture = HttpResponseCapture(
+        status_code=200,
+        body_artifact_ref="legacy-body",
+        elapsed_ms=1,
+        redaction_status=RedactionStatus.NOT_REQUIRED,
+    )
+    assert capture.auth_credential_injected is False
 
 
 @pytest.mark.asyncio

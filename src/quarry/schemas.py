@@ -2097,11 +2097,13 @@ class HttpResponseCapture(BaseModel):
     # captures construct without it and evaluators treat a missing body as
     # non-corroboration, never an error.
     body_artifact_key: str | None = None
-    # Deterministic session-token/JWT/cookie analysis, attached in-activity by
-    # ``http_request_activity`` ONLY when the request carried an ``auth_profile``
-    # (session-jwt-cookie-analysis). None for unauthenticated captures and for
-    # legacy captures; the workflow persists ``findings`` through the existing
-    # ``persist-scan-state`` path.
+    # True only when the named profile produced and injected a credential.
+    # Legacy captures default false so auth-bearing analysis stays honest.
+    auth_credential_injected: bool = False
+    # Deterministic session-token/JWT/cookie analysis, attached in-activity only
+    # when ``auth_credential_injected`` is true. None for unauthenticated captures
+    # and for legacy captures; the workflow persists ``findings`` through the
+    # existing ``persist-scan-state`` path.
     session_token_analysis: SessionTokenAnalysisResult | None = None
     # The stored ArtifactRefs (request, response body) as the quarantine pipeline
     # returned them, so the pure workflow can attach the recorded sha256/size to
