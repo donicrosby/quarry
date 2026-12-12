@@ -346,6 +346,15 @@ class PlaywrightBrowserSession:
     def storage_state(self) -> dict[str, Any]:
         return self._context.storage_state()
 
+    def session_storage(self) -> list[Any]:
+        """Return this page's ``sessionStorage`` entries as ``[name, value]`` pairs.
+
+        ``storage_state()`` captures cookies and ``localStorage`` only; a token a
+        login flow stashes in ``sessionStorage`` never appears there, so the
+        activity reads it directly to register it as a session secret.
+        """
+        return self._page.evaluate("() => Object.entries(sessionStorage)")
+
     def screenshot(self) -> bytes:
         return self._page.screenshot()
 

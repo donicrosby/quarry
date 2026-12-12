@@ -87,6 +87,9 @@ class _FakeBrowser:
     def storage_state(self) -> dict[str, Any]:
         return {"cookies": [{"name": "session", "value": _COOKIE_SECRET}]}
 
+    def session_storage(self) -> list[Any]:
+        return []
+
     def start_har(self) -> None:
         self.har_started = True
 
@@ -741,3 +744,142 @@ class TestRedactionStampIntegrity:
         stored = store.get_bytes(ref)
         assert stored == clean
         assert b"REDACTED" not in stored
+
+
+# ---------------------------------------------------------------------------
+# Credentials minted *after* open_url (a login Set-Cookie, a JS-set cookie, a
+# token stashed in localStorage or sessionStorage) must be registered
+# immediately before every agent-visible scrubbed return — the open_url-time
+# denylist is stale for the whole interactive window otherwise.
+# ---------------------------------------------------------------------------
+
+_LATE_LS = "LATE-LS-TOKEN-b13c4d5e6f"
+_LATE_SS = "LATE-SS-TOKEN-c14d5e6f70"
+_LATE_COOKIE = "LATE-COOKIE-VALUE-d15e6f7081"
+
+
+class _LateMintBrowser(_FakeBrowser):
+    """A page whose credentials appear only after ``open_url`` has registered.
+
+    ``storage_state`` and ``session_storage`` are empty on their first read (the
+    open_url-time registration) and expose the late values on every later read,
+    modelling a login flow that mints a token 800 ms after load.
+    """
+
+    def __init__(
+        self,
+        *,
+        dom: str = "",
+        js_result: Any = None,
+        late_cookie: str | None = None,
+        late_local: str | None = None,
+        late_session: str | None = None,
+    ) -> None:
+        super().__init__(dom=dom, js_result=js_result)
+        self._late_cookie = late_cookie
+        self._late_local = late_local
+        self._late_session = late_session
+        self._state_reads = 0
+        self._ss_reads = 0
+
+    def storage_state(self) -> dict[str, Any]:
+        self._state_reads += 1
+        cookies = (
+            [{"name": "late", "value": self._late_cookie}]
+            if self._state_reads > 1 and self._late_cookie
+            else []
+        )
+        origins = (
+            [
+                {
+                    "origin": "http://localhost",
+                    "localStorage": [{"name": "late", "value": self._late_local}],
+                }
+            ]
+            if self._state_reads > 1 and self._late_local
+            else []
+        )
+        return {"cookies": cookies, "origins": origins}
+
+    def session_storage(self) -> list[Any]:
+        self._ss_reads += 1
+        if self._ss_reads > 1 and self._late_session:
+            return [["st", self._late_session]]
+        return []
+
+    def screenshot(self) -> bytes:
+        return b"\x89PNG\r\n\x1a\n" + (
+            f"cookie={self._late_cookie}".encode() if self._late_cookie else b"clean"
+        )
+
+
+class TestLateMintRegistration:
+    """F1: registration runs again before every agent-visible scrubbed return."""
+
+    def test_late_localstorage_token_is_redacted_from_execute_js(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = _LateMintBrowser(js_result=_LATE_LS, late_local=_LATE_LS)
+        opened = _open(tmp_path, monkeypatch, browser)
+        result = browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=opened["session_id"],
+                script="localStorage.getItem('late')",
+            )
+        )
+        assert _LATE_LS not in json.dumps(result)
+        assert "REDACTED" in result["result"]
+
+    def test_late_session_storage_token_is_redacted_from_execute_js(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = _LateMintBrowser(js_result=_LATE_SS, late_session=_LATE_SS)
+        opened = _open(tmp_path, monkeypatch, browser)
+        result = browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=opened["session_id"],
+                script="sessionStorage.getItem('st')",
+            )
+        )
+        assert _LATE_SS not in json.dumps(result)
+        assert "REDACTED" in result["result"]
+
+    def test_late_cookie_is_redacted_from_execute_js(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = _LateMintBrowser(js_result=f"latecookie={_LATE_COOKIE}", late_cookie=_LATE_COOKIE)
+        opened = _open(tmp_path, monkeypatch, browser)
+        result = browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=opened["session_id"],
+                script="document.cookie",
+            )
+        )
+        assert _LATE_COOKIE not in json.dumps(result)
+
+    def test_late_token_in_page_text_is_redacted_from_get_dom(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = _LateMintBrowser(dom=f"your token is {_LATE_LS}", late_local=_LATE_LS)
+        opened = _open(tmp_path, monkeypatch, browser)
+        result = browser_session_impl(
+            BrowserSessionActivityInput(action="get_dom", session_id=opened["session_id"])
+        )
+        assert _LATE_LS not in json.dumps(result)
+        assert "REDACTED" in result["text"]
+
+    def test_late_cookie_is_redacted_from_stored_screenshot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        browser = _LateMintBrowser(late_cookie=_LATE_COOKIE)
+        opened = _open(tmp_path, monkeypatch, browser)
+        result = browser_session_impl(
+            BrowserSessionActivityInput(action="screenshot", session_id=opened["session_id"])
+        )
+        artifact = result["artifact"]
+        stored = Path(artifact["uri"].removeprefix("file://")).read_bytes()
+        assert _LATE_COOKIE.encode() not in stored
+        assert artifact["redaction_status"] == RedactionStatus.REDACTED.value

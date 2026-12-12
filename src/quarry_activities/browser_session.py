@@ -12,8 +12,10 @@ browser-capable ``quarry-dynamic`` worker image, and owns the whole session life
   a named error and is never silently recreated.
 - The agent receives only session-scoped action results.  The browser process,
   storage state, cookie values, and session secrets stay worker-side: cookie
-  values are registered in the per-run ``Scrubber`` so they are redacted from any
-  DOM/JS/HAR/screenshot output (``get_dom`` and ``execute_js`` scrub before return).
+  values, ``localStorage`` values, and ``sessionStorage`` values are registered
+  in the per-run ``Scrubber`` so they are redacted from any DOM/JS/HAR/screenshot
+  output (``get_dom`` and ``execute_js`` re-register immediately before every
+  scrubbed return, so credentials minted mid-session are covered too).
 - Each session's browser is pinned to one owned driver thread.  Playwright's sync
   API is thread-affine, so a session created in one Temporal activity invocation
   (one thread-pool thread) is still drivable from the next invocation's thread.
@@ -423,6 +425,12 @@ class _ThreadedBrowser:
             self._driver.run(self._inner.storage_state, timeout=self._deadline_s),
         )
 
+    def session_storage(self) -> list[Any]:
+        return cast(
+            "list[Any]",
+            self._driver.run(self._inner.session_storage, timeout=self._deadline_s),
+        )
+
     def screenshot(self) -> bytes:
         return cast("bytes", self._driver.run(self._inner.screenshot, timeout=self._deadline_s))
 
@@ -550,15 +558,21 @@ def _artifact_store(inp: BrowserSessionActivityInput) -> LocalArtifactStore:
 def _register_session_secrets(browser: Any, scrubber: Scrubber) -> None:
     """Register captured session secrets so they are redacted from any output.
 
-    Cookies *and* localStorage values are session credentials: a login flow
-    that stashes a bearer token in localStorage
-    must have it denylisted exactly like a ``Set-Cookie`` value, or it rides
-    verbatim into any HAR, DOM, or JS output that echoes it.
+    Cookies, ``localStorage`` values, and ``sessionStorage`` values are all
+    session credentials: a login flow that stashes a bearer token in either
+    storage area must have it denylisted exactly like a ``Set-Cookie`` value, or
+    it rides verbatim into any HAR, DOM, or JS output that echoes it.
+
+    ``storage_state()`` captures cookies and ``localStorage`` only, so
+    ``sessionStorage`` is read directly on the session's driver thread. This runs
+    at ``open_url``, immediately before every agent-visible scrubbed return, and
+    at HAR finalization — credentials minted mid-session are not in the denylist
+    at any earlier point.
     """
     try:
         state = browser.storage_state()
     except Exception:  # noqa: BLE001 - best-effort; never fail a session on this
-        return
+        state = {}
     for cookie in state.get("cookies", []):
         value = cookie.get("value")
         if value:
@@ -568,6 +582,16 @@ def _register_session_secrets(browser: Any, scrubber: Scrubber) -> None:
             value = item.get("value")
             if value:
                 scrubber.register_secret(str(value))
+    try:
+        session_entries = browser.session_storage()
+    except Exception:  # noqa: BLE001 - best-effort; never fail a session on this
+        return
+    for entry in session_entries or []:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            continue
+        value = entry[1]
+        if value:
+            scrubber.register_secret(str(value))
 
 
 def _finalize_har(session: _LiveSession) -> dict[str, Any] | None:
@@ -699,6 +723,10 @@ def _get_dom(inp: BrowserSessionActivityInput, session: _LiveSession) -> dict[st
     except Exception as exc:  # noqa: BLE001 - surface a named error, never crash
         return {"error": "action_failed", "message": str(exc)}
     truncated = len(raw) > cap
+    # Re-register immediately before the agent-visible return: a credential the
+    # page minted after open_url (login Set-Cookie, JS-set cookie, localStorage,
+    # sessionStorage) is not in the denylist yet, and this text may echo it.
+    _register_session_secrets(session.browser, session.scrubber)
     # Scrub before return (mirroring execute_js) so a page displaying a token/PII
     # never hands it to the agent.
     text = session.scrubber.scrub(raw[:cap]).text
@@ -741,6 +769,9 @@ def _screenshot(inp: BrowserSessionActivityInput, session: _LiveSession) -> dict
     except Exception as exc:  # noqa: BLE001 - surface a named error, never crash
         return {"error": "action_failed", "message": str(exc)}
     key = f"{session.scan_id}/browser/{session.session_id}/screenshot-{uuid4().hex}.png"
+    # The rendered page may display a credential minted mid-session; register
+    # before the byte stream is scrubbed and stored.
+    _register_session_secrets(session.browser, session.scrubber)
     ref = store_screenshot(session.store, key, data, session.scrubber)
     return {"status": "ok", "artifact": ref.model_dump(mode="json")}
 
@@ -775,6 +806,10 @@ def _execute_js(inp: BrowserSessionActivityInput, session: _LiveSession) -> dict
     except (TypeError, ValueError):
         return {"error": "execute_js_not_serializable", "result_type": type(value).__name__}
 
+    # Re-register immediately before the agent-visible return: a credential the
+    # page minted after open_url (login Set-Cookie, JS-set cookie, localStorage,
+    # sessionStorage) is not in the denylist yet, and this value may echo it.
+    _register_session_secrets(session.browser, session.scrubber)
     scrubbed = session.scrubber.scrub(serialized).text
     if len(scrubbed) > MAX_JS_OUTPUT_BYTES:
         return {

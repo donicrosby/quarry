@@ -85,13 +85,36 @@ _BEACON_HTML = """<!doctype html><html><body><h1>Beacon</h1>
 </script>
 </body></html>"""
 
+#: A page that mints credentials *after* load (the interactive login window),
+#: then renders one of them as plain page text.
+_LATE_E2E_LS = "LATE-E2E-LS-TOKEN-9a8b7c6d5e"
+_LATE_E2E_SS = "LATE-E2E-SS-TOKEN-1f2e3d4c5b"
+_LATE_E2E_COOKIE = "LATE-E2E-COOKIE-6a5b4c3d2e"
+
+_LATE_MINT_HTML = f"""<!doctype html><html><body>
+<h1>late</h1><p id="out">pending</p>
+<script>
+setTimeout(() => {{
+  localStorage.setItem('late', '{_LATE_E2E_LS}');
+  sessionStorage.setItem('st', '{_LATE_E2E_SS}');
+  document.cookie = 'latecookie={_LATE_E2E_COOKIE}; path=/';
+  document.getElementById('out').textContent = 'token {_LATE_E2E_LS}';
+}}, 300);
+</script>
+</body></html>"""
+
 
 class _SpaHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - base API name
         return
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
-        html = _BEACON_HTML if self.path == "/beacon" else _SPA_HTML
+        if self.path == "/beacon":
+            html = _BEACON_HTML
+        elif self.path == "/late":
+            html = _LATE_MINT_HTML
+        else:
+            html = _SPA_HTML
         data = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -195,6 +218,47 @@ def test_request_guard_blocks_exfil_beacon(spa_server: tuple[str, int], tmp_path
     )
     assert opened["status"] == "ok"
     assert opened["blocked_requests"] >= 1
+
+
+def test_late_minted_secrets_do_not_reach_the_agent(
+    spa_server: tuple[str, int], tmp_path: Path
+) -> None:
+    """Credentials minted after open_url are registered before every return.
+
+    The page mints a localStorage token, a sessionStorage token, and a JS-set
+    cookie 300 ms after load — after the open_url-time registration. Every
+    agent-visible channel (execute_js for each storage area and document.cookie,
+    plus get_dom for the token rendered as plain text) must return it redacted.
+    """
+    _require_browser()
+    host, port = spa_server
+    opened = browser_session_impl(
+        _open_input(host, port, tmp_path, url=f"http://{host}:{port}/late")
+    )
+    assert opened["status"] == "ok"
+    sid = opened["session_id"]
+
+    settled = browser_session_impl(
+        BrowserSessionActivityInput(
+            action="execute_js",
+            session_id=sid,
+            script="() => new Promise((resolve) => setTimeout(resolve, 700))",
+        )
+    )
+    assert "result" in settled, settled
+
+    for script, secret in (
+        ("localStorage.getItem('late')", _LATE_E2E_LS),
+        ("sessionStorage.getItem('st')", _LATE_E2E_SS),
+        ("document.cookie", _LATE_E2E_COOKIE),
+    ):
+        result = browser_session_impl(
+            BrowserSessionActivityInput(action="execute_js", session_id=sid, script=script)
+        )
+        assert secret not in json.dumps(result), f"{script} leaked: {result}"
+
+    dom = browser_session_impl(BrowserSessionActivityInput(action="get_dom", session_id=sid))
+    assert _LATE_E2E_LS not in json.dumps(dom), dom
 
 
 def test_session_survives_cross_thread_actions(spa_server: tuple[str, int], tmp_path: Path) -> None:

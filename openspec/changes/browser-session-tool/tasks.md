@@ -119,3 +119,28 @@
 
 - [ ] Archive through the CLI (`validate browser-session-tool --strict`, then
   `archive browser-session-tool --yes`)
+
+## 8. Security review fixes
+
+- [x] Register session secrets (cookie values, `localStorage` values, and
+  `sessionStorage` values read on the driver thread) immediately before every
+  agent-visible scrubbed return — `get_dom`, `execute_js`, `screenshot` — and keep the
+  `open_url`/finalize registrations. Proof:
+  `tests/unit/test_browser_session_activity.py::TestLateMintRegistration`,
+  `tests/integration/test_browser_session_e2e.py::test_late_minted_secrets_do_not_reach_the_agent`
+- [ ] Abort WebSocket connections whose URL host is outside `allowed_hosts`
+  (`context.route_web_socket`), count them in `blocked_requests`, and set
+  `service_workers="block"` on the context. Proof:
+  `tests/integration/test_browser_session_e2e.py::test_disallowed_websocket_reaches_no_wire`
+- [ ] Check redirect hops at the network layer (a CDP `Fetch` guard) so a 302 to a
+  disallowed host is refused before egress, and correct the Layer-6 sandbox claim in
+  `docs/browser-session-tool.md` and the tool docstring. Proof:
+  `tests/integration/test_browser_session_e2e.py::test_redirect_to_disallowed_host_reaches_no_wire`
+- [ ] Redact HAR URL query-string values (keeping host, path, and parameter names) and
+  record only the response headers the recorder consumes. Proof:
+  `tests/unit/test_playwright_driver.py::TestHarQueryAndResponseHeaderRedaction`,
+  `tests/integration/test_browser_session_e2e.py::test_har_redacts_query_values_and_unread_response_headers`
+- [ ] Carry resolved scope exclusions in `BrowserSessionActivityInput` and path-check
+  every routed request in the guard (abort + `blocked_requests`). Proof:
+  `tests/unit/test_playwright_driver.py::TestScopeExclusionRouteGuard`,
+  `tests/integration/test_browser_session_e2e.py::test_in_session_navigation_to_excluded_path_is_aborted`

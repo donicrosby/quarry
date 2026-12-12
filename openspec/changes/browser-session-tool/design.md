@@ -83,6 +83,17 @@ was rejected where one existed.
     secrets are redacted, ordinary images are stored byte-identical. *Rejected:* re-rendering
     pixels to redact — a captured PNG cannot be re-rendered from its bytes.
 
+13. **Session secrets are registered immediately before every agent-visible return.**
+    The `Scrubber` denylist is refreshed at `open_url`, immediately before each scrubbed
+    `get_dom`/`execute_js`/`screenshot` return, and at HAR finalization. Registering only at
+    `open_url` and finalization leaves the whole interactive window stale: a credential
+    minted after `open_url` (a login `Set-Cookie`, a JS-set cookie, a token stashed in
+    `localStorage`) rides verbatim out of `execute_js`/`get_dom`. `sessionStorage` is read
+    with a driver-thread `Object.entries(sessionStorage)` evaluation because
+    `storage_state()` captures cookies and `localStorage` only. *Rejected:* registering only
+    at `open_url` (the reviewed leak) and relying on the finalize-time pass (covers stored
+    HAR only, not live agent output).
+
 ## Compatibility
 
 A scan that never calls the tool behaves exactly as today: the tool is opt-in, no scan

@@ -308,6 +308,31 @@ at capture; cookie and localStorage values SHALL be scrubbed through the run
   secrets stores a HAR stamped `NOT_REQUIRED` with no placeholders (capture-boundary
   placeholders are unconditional and stamp-independent)
 
+### Requirement: Session secrets are registered before every agent-visible return
+
+The activity SHALL register every session credential — cookie values,
+`localStorage` values, and `sessionStorage` values — in the session `Scrubber` at
+`open_url`, immediately before every agent-visible scrubbed return (`get_dom`,
+`execute_js`, `screenshot`), and at HAR finalization. `sessionStorage` SHALL be read
+on the session's driver thread, because `storage_state()` does not capture it.
+
+#### Scenario: late-minted-secret-is-redacted-from-execute-js
+
+- **WHEN** a page mints a credential after `open_url` (a login `Set-Cookie`, a JS-set
+  cookie, or a value in `localStorage` or `sessionStorage`) and `execute_js` returns it
+- **THEN** the agent receives the value redacted
+
+#### Scenario: late-minted-secret-is-redacted-from-get-dom
+
+- **WHEN** a page renders a credential minted after `open_url` as plain page text
+- **THEN** the `get_dom` text is scrubbed and the credential is absent
+
+#### Scenario: late-minted-secret-is-redacted-from-a-stored-screenshot
+
+- **WHEN** a credential minted after `open_url` appears as plaintext in the screenshot
+  byte stream
+- **THEN** it is redacted before storage and `redaction_status` is `REDACTED`
+
 ### Requirement: Role gate and agent-visibility ceiling
 
 `browser_session` SHALL be registered for roles `live_recon`, `exploit`, and
