@@ -38,4 +38,4 @@
 
 ## 8. Landing
 - [x] 8.1 Conventional commit, push, CI green — reconciled: 1051451 feat(egress) + b9488f0 fix landed via PR #73 (merge 33e462b)
-- [ ] 8.2 `openspec archive egress-policy-destination-sets --yes` — pending: performed by the close-out landing
+- [x] 8.2 `openspec archive egress-policy-destination-sets --yes` — pending: performed by the close-out landing — archived through the CLI in this landing
