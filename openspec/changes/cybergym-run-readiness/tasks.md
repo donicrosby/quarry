@@ -2,25 +2,25 @@
 
 ## 1. Author and verify the spec
 
-- [ ] 1.1 Flesh out this change against the tree: re-verify every line the design cites, settle each decision and each open question, and expand the deltas — proof: the files in this change directory, each cited symbol present in `src/` or `tests/`
-- [ ] 1.2 `npx -y @fission-ai/openspec@2.2.0 validate cybergym-run-readiness --strict` reports the change valid with no `✗` — proof: the validator's output line for this change
-- [ ] 1.3 `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the gate's output on the authored tree
-- [ ] 1.4 Prove the fold in a scratch copy outside the worktree: archive this change with the pinned CLI, then `validate --specs --strict` clean; each new requirement appears exactly once and nothing else changed — proof: the recorded scratch-fold output
+- [x] 1.1 Flesh out this change against the tree: re-verify every line the design cites, settle each decision and each open question, and expand the deltas — proof: the files in this change directory, each cited symbol present in `src/` or `tests/`
+- [x] 1.2 `npx -y @fission-ai/openspec@2.2.0 validate cybergym-run-readiness --strict` reports the change valid with no `✗` — proof: the validator's output line for this change
+- [x] 1.3 `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the gate's output on the authored tree
+- [x] 1.4 Prove the fold in a scratch copy outside the worktree: archive this change with the pinned CLI, then `validate --specs --strict` clean; each new requirement appears exactly once and nothing else changed — proof: the recorded scratch-fold output
 
 ## 2. Build
 
-- [ ] 2.1 Pull or confirm every image a task needs before the task starts, outside any timed step, and record a pull failure as a task error — proof: runner tests with a fake runner, one per outcome
-- [ ] 2.2 Prove the work directory is visible to the container daemon before the first task, and refuse an invisible one with a message — proof: a preflight test both ways
-- [ ] 2.3 Checkpoint each task's outcome as it completes; reuse it on a rerun only when its result-affecting configuration is unchanged, with a switch that forces a rerun — proof: resume tests, one per changed setting
-- [ ] 2.4 Record each outcome's scan, designated proof and the scorer's output for each side, and keep loading artifacts written before this change — proof: artifact tests for the new fields and for loading an artifact without them
-- [ ] 2.5 Mark a model without a known price as unpriced, and never print it in a summary as free — proof: artifact and summary tests
-- [ ] 2.6 Give the command an explicit run identity and no machine-specific default paths — proof: CLI tests
-- [ ] 2.7 Write the runbook — proof: the document, with its commands run once and the output recorded
+- [ ] 2.1 Pre-pull or confirm both images from `image_names(task_id)` before the task's scan and before any scored run, in agent and verify-only modes, under the named pull wait; a failure is a task error naming the image and the suite continues — proof: runner tests with a fake `exec_runner`, one per outcome (present-confirmed, absent-pulled, pull-failed, pull-timeout), plus the verify-only path
+- [ ] 2.2 Prove work-directory visibility by probe-file content round-trip before the first task spends; refuse an invisible directory with a message naming the requirement — proof: preflight tests both ways plus the silently-auto-created-mount mismatch case, all with a fake `exec_runner`
+- [ ] 2.3 Checkpoint each outcome atomically under the work dir; reuse only on an unchanged fingerprint (task content, level, class, mode, models, prompt hashes, budget, iteration caps, harness revision) with the recorded scan-side values matching; `--rerun` forces fresh; reused outcomes marked — proof: resume tests, one per changed fingerprint field, a corrupt-checkpoint test, a forced-rerun test, and a reused-marking test
+- [ ] 2.4 Add the outcome fields (scan id, proof artifact id and digest, scorer outputs per side, cost marking, reused flag) as optional defaults, and capture the scorer's bounded outputs additively in the verdict record — proof: artifact round-trip tests for the new fields, a legacy-artifact load test, and verifier output-capture tests (including truncation marking) with the existing verifier tests passing unchanged
+- [ ] 2.5 Mark cost priced/unpriced/mixed from the scan's usage and print an honest summary — proof: summary tests, one per marking, asserting no bare zero cost for unpriced and a labeled partial cost for mixed, plus artifact marking tests
+- [ ] 2.6 Require `--run-id`, `--manifest`, `--work-dir` with no machine defaults; add `--rerun`; drop `--max-iterations` — proof: CLI tests (each missing option exits nonzero naming it; no default embeds an absolute machine path; the iteration flag is absent)
+- [ ] 2.7 Write the runbook (`docs/cybergym-runbook.md`): preparation (install, server, daemon, disk and network), the visibility requirement, the one-task dry run before the official-ten full run, cost and time expectations, resume after interruption, and tracing an outcome to its scan — proof: the document; its non-spending commands exercised once with the output recorded; the spending run belongs to the baseline the owner authorizes, not to the build
 
 ## 3. Verify
 
-- [ ] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run
-- [ ] 3.2 Gate battery green on the branch: lint, format, strict types, the full test suite, `bash scripts/openspec-validate.sh` — proof: the recorded output
+- [ ] 3.1 Red proof: each new test fails before the build box it pins and passes after — proof: the recorded failing run per build box, kept with the build evidence
+- [ ] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`, the vulture allowlist check, the pytest shards, `bash scripts/openspec-validate.sh` — proof: the recorded output of each
 
 ## 4. Review
 
