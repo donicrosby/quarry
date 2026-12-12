@@ -9,12 +9,14 @@ tasks (it must not send hunters after every vuln class for nothing).
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
 
 from pydantic import BaseModel
 
 from quarry.schemas import (
     AgentTask,
+    CoverageCell,
     CoverageLedger,
     VulnerabilityClass,
 )
@@ -333,3 +335,145 @@ def test_gapfill_turns_hunter_gaps_into_rehunt_tasks() -> None:
     assert t.vuln_class == VulnerabilityClass.SECRETS
     assert t.source == "gapfill"
     assert "config/" in t.task_prompt
+
+
+# ---------------------------------------------------------------------------
+# Class-gap re-hunts (class-neutral-gap-rehunt)
+# ---------------------------------------------------------------------------
+
+
+def test_zero_candidate_class_silent_today_characterization() -> None:
+    """Inverted characterization: a requested class at zero candidates with a
+    silent model now gets its class-scoped re-hunt.
+
+    The pre-change tree returned ``[]`` for this call (recorded green before
+    the change); the pre-change run is the red-proof counterpart.
+    """
+    ledger = _make_ledger()
+    client = MockModelClient(default=GapfillResponse(gaps=[]))
+
+    result = gapfill_impl(
+        ledger=ledger,
+        existing_tasks=[],
+        vuln_classes=[VulnerabilityClass.SSRF],
+        repo_path="/tmp/repo",
+        scan_id="scan-1",
+        client=client,
+        class_gaps=[VulnerabilityClass.SSRF],
+    )
+
+    assert result, "expected the class re-hunt despite the silent model"
+    rehunts = [t for t in result if t.source == "gapfill" and t.scope == "."]
+    assert [t.vuln_class for t in rehunts] == [VulnerabilityClass.SSRF]
+
+
+def test_gapfill_emits_class_rehunt_without_model_proposal() -> None:
+    """A class gap becomes one deterministic re-hunt task with no model proposal."""
+    ledger = _make_ledger()
+    client = MockModelClient(default=GapfillResponse(gaps=[]))
+
+    result = gapfill_impl(
+        ledger=ledger,
+        existing_tasks=[],
+        vuln_classes=[VulnerabilityClass.SSRF],
+        repo_path="/tmp/repo",
+        scan_id="scan-1",
+        client=client,
+        class_gaps=[VulnerabilityClass.SSRF],
+    )
+
+    assert len(result) == 1
+    task = result[0]
+    assert task.vuln_class == VulnerabilityClass.SSRF
+    assert task.source == "gapfill"
+    assert task.scope == "."
+    assert task.task_name == "class-rehunt-ssrf"
+    assert task.id == sha256(b"class-rehunt|scan-1|ssrf").hexdigest()[:32]
+    assert "ssrf" in task.task_prompt
+
+
+def test_class_rehunt_orders_before_exploratory() -> None:
+    """A class re-hunt leads the pass, ahead of every exploratory investigation."""
+    ledger = _make_ledger()
+    client = MockModelClient(default=GapfillResponse(gaps=[]))
+
+    result = gapfill_impl(
+        ledger=ledger,
+        existing_tasks=[],
+        vuln_classes=[VulnerabilityClass.SSRF],
+        repo_path="/tmp/repo",
+        scan_id="scan-1",
+        client=client,
+        class_gaps=[VulnerabilityClass.SSRF],
+        exploratory_injection_fraction=0.3,
+        exploratory_gap_paths=["src/app.py"],
+    )
+
+    rehunt_index = next(
+        index for index, task in enumerate(result) if task.task_name == "class-rehunt-ssrf"
+    )
+    exploratory_indexes = [
+        index for index, task in enumerate(result) if task.task_name.startswith("exploratory-")
+    ]
+    assert exploratory_indexes, "expected the exploratory hedge to inject at least one task"
+    assert all(rehunt_index < index for index in exploratory_indexes)
+
+
+def test_class_rehunt_once_per_scan() -> None:
+    """A re-hunt whose deterministic id already exists is never emitted twice."""
+    ledger = _make_ledger()
+    client = MockModelClient(default=GapfillResponse(gaps=[]))
+    existing = [
+        AgentTask(
+            id=sha256(b"class-rehunt|scan-1|ssrf").hexdigest()[:32],
+            scan_id="scan-1",
+            role="hunt",
+            task_name="class-rehunt-ssrf",
+            vuln_class=VulnerabilityClass.SSRF,
+            scope=".",
+            source="gapfill",
+            status="pending",
+            created_at=_NOW,
+        )
+    ]
+
+    result = gapfill_impl(
+        ledger=ledger,
+        existing_tasks=existing,
+        vuln_classes=[VulnerabilityClass.SSRF],
+        repo_path="/tmp/repo",
+        scan_id="scan-1",
+        client=client,
+        class_gaps=[VulnerabilityClass.SSRF],
+    )
+
+    assert not [t for t in result if t.task_name == "class-rehunt-ssrf"]
+
+
+def test_class_rehunt_dropped_for_terminal_classwide_cell() -> None:
+    """The terminal-cell filter drops a re-hunt whose class-wide cell is terminal."""
+    ledger = _make_ledger().model_copy(
+        update={
+            "cells": [
+                CoverageCell(
+                    vuln_class=VulnerabilityClass.SSRF,
+                    scope=".",
+                    covered=False,
+                    terminal_uncovered=True,
+                )
+            ]
+        }
+    )
+    client = MockModelClient(default=GapfillResponse(gaps=[]))
+
+    result = gapfill_impl(
+        ledger=ledger,
+        existing_tasks=[],
+        vuln_classes=[VulnerabilityClass.SSRF],
+        repo_path="/tmp/repo",
+        scan_id="scan-1",
+        client=client,
+        class_gaps=[VulnerabilityClass.SSRF],
+    )
+
+    assert not [t for t in result if t.task_name == "class-rehunt-ssrf"]

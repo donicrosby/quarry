@@ -12,6 +12,7 @@ openspec/changes/iterative-coverage-loop/design.md.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from hashlib import sha256
 
 from quarry.schemas import (
     AgentTask,
@@ -19,11 +20,14 @@ from quarry.schemas import (
     CallGraph,
     CandidateFinding,
     Confidence,
+    FinalFinding,
     ReachabilityVerdict,
+    ScopeExclusion,
     Severity,
     Trace,
     VulnerabilityClass,
 )
+from quarry_workflows.coverage_loop import ClassCoverageState, ForcedClassDecision
 
 _NOW = datetime(2026, 7, 9, tzinfo=UTC)
 
@@ -345,3 +349,333 @@ class TestBuildFeedbackTasks:
         )
 
         assert tasks_1[0].id == tasks_2[0].id
+
+
+# ---------------------------------------------------------------------------
+# Class coverage state — the shared computation (class-neutral-gap-rehunt)
+# ---------------------------------------------------------------------------
+
+
+def _make_final(finding_id: str, vuln_class: VulnerabilityClass) -> FinalFinding:
+    return FinalFinding(
+        id=finding_id,
+        scan_id="scan-1",
+        workspace_id="ws-1",
+        fingerprint=f"fp-{finding_id}",
+        vuln_class=vuln_class,
+        severity=Severity.HIGH,
+        title="Final finding",
+        summary="summary",
+        validation_result_id="vr-1",
+        created_at=_NOW,
+    )
+
+
+def _make_rehunt_task(
+    scan_id: str,
+    vuln_class: VulnerabilityClass,
+    *,
+    round_index: int = 1,
+) -> AgentTask:
+    from quarry_workflows.coverage_loop import class_rehunt_task_id
+
+    return AgentTask(
+        id=class_rehunt_task_id(scan_id, vuln_class),
+        scan_id=scan_id,
+        role="hunt",
+        task_name=f"class-rehunt-{vuln_class.value}",
+        vuln_class=vuln_class,
+        scope=".",
+        source="gapfill",
+        round_index=round_index,
+        status="pending",
+        created_at=_NOW,
+    )
+
+
+def _class_state(
+    vuln_classes: list[VulnerabilityClass],
+    candidates: list[CandidateFinding] | None = None,
+    finals: list[FinalFinding] | None = None,
+    needs_proof: list[CandidateFinding] | None = None,
+) -> list[ClassCoverageState]:
+    from quarry_workflows.coverage_loop import class_coverage_state
+
+    return class_coverage_state(vuln_classes, candidates or [], finals or [], needs_proof or [])
+
+
+class TestClassCoverageState:
+    def test_class_coverage_state_counts_candidates_before_validation(self) -> None:
+        from quarry_workflows.coverage_loop import class_coverage_state
+
+        candidates = [
+            _make_finding("c-1", VulnerabilityClass.SSRF, "src/app.py:10"),
+            _make_finding("c-2", VulnerabilityClass.SECRETS, "src/app.py:20"),
+        ]
+
+        state = class_coverage_state(
+            [VulnerabilityClass.SSRF, VulnerabilityClass.SECRETS], candidates, [], []
+        )
+
+        by_class = {record.vuln_class: record for record in state}
+        assert by_class[VulnerabilityClass.SSRF].candidate_count == 1
+        assert by_class[VulnerabilityClass.SECRETS].candidate_count == 1
+        assert by_class[VulnerabilityClass.SSRF].zero_candidate is False
+        assert [record.vuln_class for record in state] == [
+            VulnerabilityClass.SSRF,
+            VulnerabilityClass.SECRETS,
+        ]
+
+    def test_class_coverage_state_survivors_are_finals_plus_needs_proof(self) -> None:
+        candidates = [_make_finding("c-1", VulnerabilityClass.SSRF, "src/app.py:10")]
+        finals = [_make_final("f-1", VulnerabilityClass.SSRF)]
+        needs_proof = [_make_finding("c-2", VulnerabilityClass.SSRF, "src/app.py:20")]
+
+        record = _class_state([VulnerabilityClass.SSRF], candidates, finals, needs_proof)[0]
+
+        assert record.candidate_count == 1
+        assert record.surviving_count == 2
+        assert record.no_survivors is False
+        assert record.class_gap is False
+
+    def test_class_coverage_state_discounted_only_class_not_zero(self) -> None:
+        discounted = _make_finding("c-1", VulnerabilityClass.SSRF, "src/app.py:10").model_copy(
+            update={"credibility_prior": 0.0}
+        )
+
+        record = _class_state([VulnerabilityClass.SSRF], [discounted])[0]
+
+        assert record.candidate_count == 1
+        assert record.zero_candidate is False
+        assert record.surviving_count == 0
+        assert record.no_survivors is True
+
+
+class TestClassRehuntGaps:
+    def test_class_rehunt_gaps_once_per_scan(self) -> None:
+        from quarry_workflows.coverage_loop import class_rehunt_gaps
+
+        existing = [_make_rehunt_task("scan-1", VulnerabilityClass.SSRF)]
+
+        gaps = class_rehunt_gaps(
+            _class_state([VulnerabilityClass.SSRF]),
+            scan_id="scan-1",
+            existing_tasks=existing,
+            scope_exclusions=[],
+        )
+
+        assert gaps == []
+
+    def test_class_rehunt_gaps_skips_excluded_class(self) -> None:
+        from quarry_workflows.coverage_loop import class_rehunt_gaps
+
+        exclusions = [ScopeExclusion(kind="vuln_class", value="ssrf", reason="out of scope")]
+
+        gaps = class_rehunt_gaps(
+            _class_state([VulnerabilityClass.SSRF]),
+            scan_id="scan-1",
+            existing_tasks=[],
+            scope_exclusions=exclusions,
+        )
+
+        assert gaps == []
+
+    def test_class_rehunt_gaps_skips_hunted_classwide_cell(self) -> None:
+        from quarry_workflows.coverage_loop import class_rehunt_gaps
+
+        # A different task already owns the class-wide ("." , C, "gapfill") cell.
+        existing = [_make_task(VulnerabilityClass.SSRF, ".", source="gapfill")]
+
+        gaps = class_rehunt_gaps(
+            _class_state([VulnerabilityClass.SSRF]),
+            scan_id="scan-1",
+            existing_tasks=existing,
+            scope_exclusions=[],
+        )
+
+        assert gaps == []
+
+    def test_class_rehunt_gaps_skips_forced_class(self) -> None:
+        """At most one extra hunt task per class per scan: a forced class is done."""
+        from quarry_workflows.coverage_loop import (
+            build_forced_class_hunt_tasks,
+            class_rehunt_gaps,
+        )
+
+        forced = build_forced_class_hunt_tasks(
+            [VulnerabilityClass.SSRF], scan_id="scan-1", round_index=1, created_at=_NOW
+        )
+
+        gaps = class_rehunt_gaps(
+            _class_state([VulnerabilityClass.SSRF]),
+            scan_id="scan-1",
+            existing_tasks=forced,
+            scope_exclusions=[],
+        )
+
+        assert gaps == []
+
+
+# ---------------------------------------------------------------------------
+# Post-loop floor helpers (class-coverage-floor)
+# ---------------------------------------------------------------------------
+
+
+def _forced_decisions(
+    state: list[ClassCoverageState],
+    *,
+    existing_tasks: list[AgentTask] | None = None,
+    hunted_ids: set[str] | None = None,
+    terminal_cells: set[tuple[str, VulnerabilityClass]] | None = None,
+    exclusions: list[ScopeExclusion] | None = None,
+    stop_reason: str | None = "convergence",
+    loop_done: bool = False,
+) -> list[ForcedClassDecision]:
+    from quarry_workflows.coverage_loop import forced_class_hunt_gaps
+
+    return forced_class_hunt_gaps(
+        state,
+        scan_id="scan-1",
+        existing_tasks=existing_tasks or [],
+        hunted_ids=hunted_ids or set(),
+        terminal_cells=terminal_cells or set(),
+        scope_exclusions=exclusions or [],
+        stop_reason=stop_reason,
+        loop_done=loop_done,
+    )
+
+
+class TestForcedClassHuntGaps:
+    def test_forced_floor_reads_zero_candidate_projection(self) -> None:
+        """The floor's trigger is the shared computation's candidate_count == 0."""
+        state = _class_state(
+            [VulnerabilityClass.SSRF],
+            [_make_finding("c-1", VulnerabilityClass.SSRF, "src/app.py:1")],
+        )
+
+        assert _forced_decisions(state) == []
+
+    def test_forced_gaps_skip_excluded_rehunted_terminal(self) -> None:
+        rehunt = _make_rehunt_task("scan-1", VulnerabilityClass.SECRETS)
+        exclusions = [ScopeExclusion(kind="vuln_class", value="ssrf", reason="out of scope")]
+
+        decisions = _forced_decisions(
+            _class_state(
+                [VulnerabilityClass.SSRF, VulnerabilityClass.SECRETS, VulnerabilityClass.IDOR]
+            ),
+            existing_tasks=[rehunt],
+            hunted_ids={rehunt.id},
+            terminal_cells={(".", VulnerabilityClass.IDOR)},
+            exclusions=exclusions,
+        )
+
+        by_class = {decision.vuln_class: decision for decision in decisions}
+        assert by_class[VulnerabilityClass.SSRF].reason == "excluded_by_scope"
+        assert by_class[VulnerabilityClass.SECRETS].reason == "class_rehunt_exhausted"
+        assert by_class[VulnerabilityClass.IDOR].reason == "terminal_uncovered"
+        assert all(decision.action == "skip" for decision in decisions)
+
+    def test_forced_gaps_distinguish_hunted_vs_minted_rehunt(self) -> None:
+        rehunt = _make_rehunt_task("scan-1", VulnerabilityClass.SSRF)
+        state = _class_state([VulnerabilityClass.SSRF])
+
+        hunted = _forced_decisions(state, existing_tasks=[rehunt], hunted_ids={rehunt.id})[0]
+        minted = _forced_decisions(state, existing_tasks=[rehunt])[0]
+        budget = _forced_decisions(state, existing_tasks=[rehunt], stop_reason="budget")[0]
+        loop_done = _forced_decisions(state, existing_tasks=[rehunt], loop_done=True)[0]
+
+        assert hunted.action == "skip" and hunted.reason == "class_rehunt_exhausted"
+        assert minted.action == "drive" and minted.task_id == rehunt.id
+        assert budget.action == "skip" and budget.reason == "class_rehunt_unhunted"
+        assert loop_done.action == "skip" and loop_done.reason == "class_rehunt_unhunted"
+
+    def test_forced_gaps_budget_never_forces(self) -> None:
+        decision = _forced_decisions(_class_state([VulnerabilityClass.SSRF]), stop_reason="budget")[
+            0
+        ]
+
+        assert decision.action == "skip"
+        assert decision.reason == "forced_hunt_skipped_budget"
+
+    def test_forced_once_per_scan(self) -> None:
+        from quarry_workflows.coverage_loop import (
+            build_forced_class_hunt_tasks,
+            forced_class_hunt_task_id,
+        )
+
+        state = _class_state([VulnerabilityClass.SSRF])
+        existing = build_forced_class_hunt_tasks(
+            [VulnerabilityClass.SSRF], scan_id="scan-1", round_index=1, created_at=_NOW
+        )
+        assert existing[0].id == forced_class_hunt_task_id("scan-1", VulnerabilityClass.SSRF)
+
+        hunted = _forced_decisions(state, existing_tasks=existing, hunted_ids={existing[0].id})[0]
+        pending = _forced_decisions(state, existing_tasks=existing)[0]
+
+        # At most once per scan: a hunted forced task skips, a pending one is
+        # driven with its own id — never re-minted.
+        assert hunted.action == "skip" and hunted.reason == "forced_hunt_exhausted"
+        assert pending.action == "drive" and pending.task_id == existing[0].id
+
+    def test_forced_task_shape_and_deterministic_id(self) -> None:
+        from quarry_workflows.coverage_loop import build_forced_class_hunt_tasks
+
+        tasks = build_forced_class_hunt_tasks(
+            [VulnerabilityClass.SSRF],
+            scan_id="scan-1",
+            round_index=3,
+            created_at=_NOW,
+        )
+        again = build_forced_class_hunt_tasks(
+            [VulnerabilityClass.SSRF],
+            scan_id="scan-1",
+            round_index=3,
+            created_at=_NOW,
+        )
+
+        task = tasks[0]
+        assert task.id == sha256(b"forced-class-hunt|scan-1|ssrf").hexdigest()[:32]
+        assert task.source == "forced-class-hunt"
+        assert task.vuln_class == VulnerabilityClass.SSRF
+        assert task.scope == "."
+        assert task.round_index == 3
+        assert task.task_name == "forced-class-hunt-ssrf"
+        assert "ssrf" in task.task_prompt
+        assert again == tasks
+
+
+class TestHuntedTaskIds:
+    def test_hunted_task_ids_round_cursor(self) -> None:
+        from quarry_workflows.coverage_loop import hunted_task_ids
+
+        earlier = _make_task(VulnerabilityClass.XSS, "src/a.py", round_index=0)
+        current = _make_task(VulnerabilityClass.XSS, "src/b.py", round_index=1)
+        later = _make_task(VulnerabilityClass.XSS, "src/c.py", round_index=2)
+
+        hunted = hunted_task_ids(
+            [earlier, current, later],
+            executed_ids={current.id},
+            start_round=1,
+            last_loop_round=None,
+        )
+
+        # Earlier rounds ran in a prior execution; the round at the cursor runs
+        # now (its executed ids already count); later rounds have not run.
+        assert hunted == {earlier.id, current.id}
+
+    def test_hunted_task_ids_loop_done_uses_persisted_round(self) -> None:
+        from quarry_workflows.coverage_loop import hunted_task_ids
+
+        ran = _make_task(VulnerabilityClass.XSS, "src/a.py", round_index=2)
+        past_end = _make_task(VulnerabilityClass.XSS, "src/b.py", round_index=3)
+
+        hunted = hunted_task_ids(
+            [ran, past_end],
+            executed_ids=set(),
+            start_round=None,
+            last_loop_round=2,
+        )
+
+        # A loop-done resume re-queues nothing: only tasks stamped at/below the
+        # persisted last round count as hunted.
+        assert hunted == {ran.id}

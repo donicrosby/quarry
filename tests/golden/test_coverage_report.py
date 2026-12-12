@@ -75,3 +75,44 @@ def test_report_omits_coverage_section_when_absent() -> None:
     report = render_markdown_report(_scan(), [], None, [])
 
     assert "## Coverage" not in report
+
+
+def test_class_level_floor_rows_render_under_skipped_coverage() -> None:
+    """A zero class the floor could not cover gets its reason token in the table."""
+    ledger = CoverageLedger(
+        id="cov-3",
+        scan_id="scan-1",
+        workspace_id="local",
+        agent_tasks_total=1,
+        agent_tasks_scanned=1,
+        vuln_classes_requested=[
+            VulnerabilityClass.SSRF,
+            VulnerabilityClass.SECRETS,
+        ],
+        vuln_classes_completed=[],
+        skipped_items=[
+            CoverageGap(
+                id="g-class-1",
+                scan_id="scan-1",
+                vuln_class=VulnerabilityClass.SSRF,
+                reason="class_rehunt_unhunted",
+                recommended_next_task="Run a focused ssrf hunt manually.",
+            ),
+            CoverageGap(
+                id="g-class-2",
+                scan_id="scan-1",
+                vuln_class=VulnerabilityClass.SECRETS,
+                reason="forced_hunt_exhausted",
+                recommended_next_task="Run a focused secrets hunt manually.",
+            ),
+        ],
+        created_at=utc_now(),
+    )
+
+    report = render_markdown_report(_scan(), [], None, [], ledger)
+
+    assert "### Skipped coverage" in report
+    assert "class_rehunt_unhunted" in report
+    assert "forced_hunt_exhausted" in report
+    assert "Run a focused ssrf hunt manually." in report
+    assert "Full coverage: no items were skipped." not in report

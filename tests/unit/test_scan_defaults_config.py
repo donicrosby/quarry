@@ -165,3 +165,43 @@ class TestLiteLLMClientSeed:
         client = build_model_client(Provider.LITELLM, seed=99)
         assert isinstance(client, LiteLLMModelClient)
         assert client.seed == 99
+
+
+# ---------------------------------------------------------------------------
+# Post-loop forced class hunt knob (class-coverage-floor)
+# ---------------------------------------------------------------------------
+
+
+class TestForcedClassHuntRoundsConfig:
+    def test_default_is_one_forced_round(self) -> None:
+        cfg = ScanDefaultsConfig()
+        assert cfg.forced_class_hunt_max_rounds == 1
+
+    def test_can_be_overridden(self) -> None:
+        cfg = ScanDefaultsConfig(forced_class_hunt_max_rounds=2)
+        assert cfg.forced_class_hunt_max_rounds == 2
+
+    def test_rejects_zero(self) -> None:
+        import pytest
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            ScanDefaultsConfig(forced_class_hunt_max_rounds=0)
+
+    def test_run_scan_input_defaults_to_one(self) -> None:
+        inp = RunScanInput(repo_path="/tmp/repo")
+        assert inp.forced_class_hunt_max_rounds == 1
+
+    def test_toml_override_reaches_scan_defaults(self, tmp_path: object) -> None:
+        from pathlib import Path
+
+        from quarry.panel_config import load_quarry_config
+
+        config_path = Path(str(tmp_path)) / "quarry.toml"
+        config_path.write_text(
+            "[scan_defaults]\nforced_class_hunt_max_rounds = 3\n", encoding="utf-8"
+        )
+
+        config = load_quarry_config(config_path)
+
+        assert config.scan_defaults.forced_class_hunt_max_rounds == 3

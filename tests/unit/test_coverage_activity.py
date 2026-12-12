@@ -1,9 +1,11 @@
 """Coverage ledger activity tests (direct-call and artifact persistence)."""
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from quarry.schemas import (
+    AgentTask,
     ArtifactKind,
     ArtifactRef,
     CoverageGap,
@@ -117,3 +119,103 @@ def test_activity_builds_ledger_and_artifact(tmp_path: Path) -> None:
     assert ledger.agent_tasks_total == 2
     assert ledger.skipped_items[0].reason.startswith("Mapped HTTP route not probed")
     assert ref.kind is ArtifactKind.COVERAGE_LEDGER
+
+
+# ---------------------------------------------------------------------------
+# Class-coverage floor accounting (class-coverage-floor)
+# ---------------------------------------------------------------------------
+
+
+def _forced_task(
+    vuln_class: VulnerabilityClass,
+    *,
+    scan_id: str = "scan-1",
+    round_index: int = 1,
+) -> AgentTask:
+    from quarry_workflows.coverage_loop import forced_class_hunt_task_id
+
+    return AgentTask(
+        id=forced_class_hunt_task_id(scan_id, vuln_class),
+        scan_id=scan_id,
+        role="hunt",
+        task_name=f"forced-class-hunt-{vuln_class.value}",
+        vuln_class=vuln_class,
+        scope=".",
+        source="forced-class-hunt",
+        round_index=round_index,
+        status="pending",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+def test_class_level_skipped_rows_for_zero_classes() -> None:
+    """One class-level row per requested class the floor could not cover."""
+    from quarry_workflows.coverage_stage import class_coverage_skipped_records
+
+    rows = class_coverage_skipped_records(
+        [VulnerabilityClass.SSRF, VulnerabilityClass.SECRETS],
+        {
+            "ssrf": "forced_hunt_exhausted",
+            "secrets": "covered",
+        },
+    )
+
+    assert rows == [
+        {
+            "scope_unit_id": "",
+            "vuln_class": "ssrf",
+            "reason": "forced_hunt_exhausted",
+            "recommended_next_task": "Run a focused ssrf hunt manually.",
+        }
+    ]
+
+
+def test_never_hunted_task_row_not_no_finding() -> None:
+    """A task whose round never ran is labelled honestly, not blamed on the hunter."""
+    from quarry_workflows.coverage_stage import skipped_task_records
+
+    hunted = _forced_task(VulnerabilityClass.SSRF)
+    never_hunted = hunted.model_copy(update={"id": "never-hunted-task"})
+
+    rows = skipped_task_records(
+        [hunted, never_hunted],
+        candidates=[],
+        finals=[],
+        hunted_task_ids={hunted.id},
+    )
+
+    reasons = {row["task_id"]: row["reason"] for row in rows}
+    assert reasons[hunted.id] == "no finding from hunt agent"
+    assert reasons[never_hunted.id] == "task not hunted"
+
+
+def test_forced_source_round_trips_persistence(tmp_path: Path) -> None:
+    """The forced source survives save_agent_task / load_agent_tasks unchanged."""
+    from quarry_persistence import QuarryRepository
+
+    repository = QuarryRepository(tmp_path / "quarry.db")
+    task = _forced_task(VulnerabilityClass.SSRF)
+
+    repository.save_agent_task(task)
+    loaded = repository.load_agent_tasks("scan-1")
+
+    assert len(loaded) == 1
+    assert loaded[0].source == "forced-class-hunt"
+    assert loaded[0].id == task.id
+    assert loaded[0].round_index == task.round_index
+
+
+def test_forced_source_not_gapfill_hunted() -> None:
+    """compute_cell_coverage never marks a forced cell gapfill-hunted (or terminal)."""
+    from quarry_activities.coverage import compute_cell_coverage
+
+    cells = compute_cell_coverage(
+        [_forced_task(VulnerabilityClass.SSRF)],
+        [],
+        credibility_enabled=True,
+    )
+
+    assert len(cells) == 1
+    assert cells[0].scope == "."
+    assert cells[0].covered is False
+    assert cells[0].terminal_uncovered is False
