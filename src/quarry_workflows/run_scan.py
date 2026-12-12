@@ -156,6 +156,9 @@ from quarry_workflows.candidate_sources import (
 from quarry_workflows.coverage_loop import (
     build_feedback_tasks,
     cell_key,
+    class_coverage_state,
+    class_rehunt_gaps,
+    class_rehunt_task_id,
     compose_round_tasks,
     dedup_new_tasks,
     exploratory_gap_paths,
@@ -1275,6 +1278,29 @@ class RunScanWorkflow:
                 self._current_stage = "GAPFILL"
                 focused_classes = [vc.value for vc in scan.profile.vuln_classes]
 
+                # Class gaps (class-neutral-gap-rehunt): computed purely from
+                # the accumulators BEFORE the activity, so the re-hunt never
+                # depends on the model result. The shared computation is
+                # defined once in coverage_loop.class_coverage_state.
+                gap_state = class_coverage_state(
+                    scan.profile.vuln_classes,
+                    candidate_findings,
+                    final_findings,
+                    needs_proof_findings,
+                )
+                class_gap_classes = class_rehunt_gaps(
+                    gap_state,
+                    scan_id=scan.id,
+                    existing_tasks=all_agent_tasks,
+                    scope_exclusions=scan.profile.scope_exclusions,
+                )
+                class_gap_kinds = {
+                    record.vuln_class.value: (
+                        "zero_candidates" if record.candidate_count == 0 else "no_survivors"
+                    )
+                    for record in gap_state
+                }
+
                 # Build a minimal coverage ledger for the gapfill stage.
                 # Pass workflow-safe id/created_at to avoid sandbox uuid4/datetime restrictions.
                 ledger = build_coverage_ledger(
@@ -1340,6 +1366,8 @@ class RunScanWorkflow:
                                 kb_root_index_key,
                                 scan_input.exploratory_injection_fraction,
                                 exploratory_gap_paths_for_pass,
+                                False,  # replay_mode
+                                [vc.value for vc in class_gap_classes],
                             ],
                             start_to_close_timeout=timedelta(hours=4),
                             heartbeat_timeout=timedelta(minutes=3),
@@ -1355,8 +1383,22 @@ class RunScanWorkflow:
                     )
                     gapfill_result = []
 
+                rehunt_ids = {class_rehunt_task_id(scan.id, vc): vc for vc in class_gap_classes}
                 for task_dict in cast(list[dict[str, Any]], gapfill_result):
-                    gapfill_tasks.append(AgentTask.model_validate(task_dict))
+                    gapfill_task = AgentTask.model_validate(task_dict)
+                    gapfill_tasks.append(gapfill_task)
+                    rehunt_class = rehunt_ids.get(gapfill_task.id)
+                    if rehunt_class is not None:
+                        await _append_workflow_event(
+                            scan_input.db_path,
+                            scan.id,
+                            "gapfill.class_rehunt",
+                            {
+                                "vuln_class": rehunt_class.value,
+                                "task_id": gapfill_task.id,
+                                "gap_kind": class_gap_kinds[rehunt_class.value],
+                            },
+                        )
 
             await _append_workflow_event(
                 scan_input.db_path,

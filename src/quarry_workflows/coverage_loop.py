@@ -15,16 +15,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from math import ceil
 
 from quarry.schemas import (
     AgentTask,
     CallGraph,
     CandidateFinding,
+    FinalFinding,
     ReachabilityVerdict,
     ScopeExclusion,
     Trace,
+    VulnerabilityClass,
 )
 from quarry_activities.coverage import production_file_classification
 
@@ -273,3 +277,122 @@ def build_feedback_tasks(
                 )
             )
     return tasks
+
+
+# ---------------------------------------------------------------------------
+# Class coverage state — the one definition both class-coverage mechanisms read
+#
+# ``class-neutral-gap-rehunt`` emits the in-loop class-gap re-hunt from it;
+# ``class-coverage-floor`` reads its ``candidate_count == 0`` projection after
+# the loop. See openspec/changes/class-neutral-gap-rehunt/design.md
+# §"The shared computation" (the floor change cites it by path).
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ClassCoverageState:
+    """Per-requested-class coverage state read by both class-coverage mechanisms."""
+
+    vuln_class: VulnerabilityClass
+    candidate_count: int
+    surviving_count: int
+
+    @property
+    def zero_candidate(self) -> bool:
+        """True when the class produced no candidate at all — the floor's trigger."""
+        return self.candidate_count == 0
+
+    @property
+    def no_survivors(self) -> bool:
+        """True when candidates existed but none survived — the re-hunt's trigger."""
+        return self.candidate_count > 0 and self.surviving_count == 0
+
+    @property
+    def class_gap(self) -> bool:
+        """True when the class needs its one class-scoped re-hunt."""
+        return self.zero_candidate or self.no_survivors
+
+
+def class_coverage_state(
+    requested_classes: Iterable[VulnerabilityClass],
+    candidates: Iterable[CandidateFinding],
+    finals: Iterable[FinalFinding],
+    needs_proof: Iterable[CandidateFinding],
+) -> list[ClassCoverageState]:
+    """Compute per-requested-class coverage from the workflow accumulators.
+
+    ``candidate_count`` counts every emitter's candidates (hunt tasks,
+    deterministic sweeps, the live-exploitation track) before validation
+    verdicts and before tier discounting, so a class whose only candidates are
+    discounted model judgments is NOT at zero. ``surviving_count`` counts
+    promoted finals plus needs-proof retentions; only zero vs non-zero is ever
+    read, so a finding present in both lists is harmless.
+
+    Pure and deterministic: requested-class order in, same order out.
+    """
+    candidate_list = list(candidates)
+    final_list = list(finals)
+    needs_proof_list = list(needs_proof)
+    state: list[ClassCoverageState] = []
+    seen: set[VulnerabilityClass] = set()
+    for vuln_class in requested_classes:
+        if vuln_class in seen:
+            continue
+        seen.add(vuln_class)
+        state.append(
+            ClassCoverageState(
+                vuln_class=vuln_class,
+                candidate_count=sum(1 for c in candidate_list if c.vuln_class == vuln_class),
+                surviving_count=(
+                    sum(1 for f in final_list if f.vuln_class == vuln_class)
+                    + sum(1 for c in needs_proof_list if c.vuln_class == vuln_class)
+                ),
+            )
+        )
+    return state
+
+
+def class_rehunt_task_id(scan_id: str, vuln_class: VulnerabilityClass) -> str:
+    """The deterministic id of a class-gap re-hunt task for *vuln_class*.
+
+    One definition serves both the emission (``gapfill_impl``) and the
+    once-per-scan guard (``class_rehunt_gaps``), so the two can never drift.
+    """
+    return sha256(f"class-rehunt|{scan_id}|{vuln_class.value}".encode()).hexdigest()[:32]
+
+
+def class_rehunt_gaps(
+    state: Iterable[ClassCoverageState],
+    *,
+    scan_id: str,
+    existing_tasks: Iterable[AgentTask],
+    scope_exclusions: Iterable[ScopeExclusion],
+) -> list[VulnerabilityClass]:
+    """Requested classes in a class-gap state that still need their one re-hunt.
+
+    Excludes classes a mechanism already handled: a re-hunt task with the
+    deterministic id already exists (once per class per scan; reads persisted
+    tasks, so it survives resume), a ``vuln_class`` scope exclusion would drop
+    the task at the hunt fan-out, and a class-wide ``(".", C, "gapfill")`` cell
+    already appears among the existing tasks (``dedup_new_tasks`` would drop
+    the emission). The mechanism never emits what dedup would drop.
+
+    Returns the classes in requested-class order (deterministic).
+    """
+    tasks = list(existing_tasks)
+    existing_ids = {task.id for task in tasks}
+    existing_cells = {cell_key(task) for task in tasks}
+    excluded = {str(exc.value) for exc in scope_exclusions if exc.kind == "vuln_class"}
+    gaps: list[VulnerabilityClass] = []
+    for record in state:
+        if not record.class_gap:
+            continue
+        vuln_class = record.vuln_class
+        if vuln_class.value in excluded:
+            continue
+        if class_rehunt_task_id(scan_id, vuln_class) in existing_ids:
+            continue
+        if (".", vuln_class.value, "gapfill") in existing_cells:
+            continue
+        gaps.append(vuln_class)
+    return gaps
