@@ -56,4 +56,4 @@
 ## 8. Landing
 
 - [x] 8.1 Conventional commit, push, CI green — reconciled: 83019ae feat(scanners); PR #88 head b235ba4 13/13 checks success
-- [ ] 8.2 `npx --yes @fission-ai/openspec archive tempfile-race-terminal-escape --yes` — pending: performed by the close-out landing
+- [x] 8.2 `npx --yes @fission-ai/openspec archive tempfile-race-terminal-escape --yes` — pending: performed by the close-out landing — archived through the CLI in this landing
