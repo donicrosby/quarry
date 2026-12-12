@@ -2,24 +2,28 @@
 
 ### Requirement: Zero-candidate class floor
 
-After the coverage loop stops for any reason but budget, the workflow SHALL read
-`class_coverage_state` and run one bounded forced round: mint a forced task for
-each zero-candidate class with no re-hunt, and drive any minted-but-unhunted
-re-hunt task itself. Each zero-candidate class SHALL get a `class_coverage_floor`
-event and, if still at zero, a class-level row in `skipped_items`. The forced
-round SHALL run at most `forced_class_hunt_max_rounds` rounds (default 1).
+After any non-budget loop stop the workflow SHALL read `class_coverage_state`
+and run one forced round: mint a forced task for each zero-candidate class that
+no earlier decision skips (not excluded, no re-hunt task, class-wide cell not
+`terminal_uncovered`), and drive any minted-but-unhunted re-hunt. Each
+zero-candidate class SHALL get a `class_coverage_floor` event and, if still at
+zero, a class-level `skipped_items` row. At most `forced_class_hunt_max_rounds`
+rounds SHALL run (default 1).
 
 #### Scenario: Zero-candidate class gets one forced pass after the loop
 
 - **WHEN** the loop stops on convergence, finding plateau, or round cap with
-  requested class C at zero candidates and no re-hunt task for C
+  requested class C at zero candidates, no re-hunt task for C, C not excluded
+  by a `vuln_class` scope exclusion, and C's class-wide cell not
+  `terminal_uncovered`
 - **THEN** the workflow persists one forced task for C before the forced round
   hunts it, and appends a `class_coverage_floor` event naming C
 
 #### Scenario: Never-hunted requested class is forced
 
-- **WHEN** a requested class has no hunt task at all when the loop ends
-  (including a loop body that never ran)
+- **WHEN** the loop stops on a reason other than budget (or its body never ran)
+  and requested class C has no hunt task at all and is not excluded by a
+  `vuln_class` scope exclusion
 - **THEN** the floor forces it, because its `candidate_count` is zero
 
 #### Scenario: All classes covered — no forced pass, no event

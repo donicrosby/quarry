@@ -24,7 +24,9 @@ the incidental shape of per-task rows.
   `openspec/changes/class-neutral-gap-rehunt/design.md`, §The shared
   computation; built by that change) and runs one bounded forced round for
   requested classes at zero candidates: it mints a forced task for each class
-  with no re-hunt and drives any minted-but-unhunted re-hunt task itself.
+  that no earlier decision skips (not excluded, no re-hunt task, class-wide
+  cell not `terminal_uncovered`) and drives any minted-but-unhunted re-hunt
+  task itself.
 - The forced pass is one extra round through the existing per-round path
   (`_run_round`): its candidates take the round's normal dedup and validation.
   Validation runs inside every round today, so the September placement "before
