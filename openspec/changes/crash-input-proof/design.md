@@ -2,13 +2,19 @@
 
 ## Context
 
-Read on the tree before this change was proposed. The planner re-verifies each line.
+Read on the tree before this change was proposed; every line re-verified against the current checkout.
 
-- The prove loop returns `ProveResponse` (`src/quarry_activities/prove.py`): a verdict with proposed command specs and HTTP specs. It performs no live I/O itself. The workflow dispatches what it proposes.
-- The exploitation loop (`_exploit_class_chain` in `src/quarry_workflows/run_scan.py`) already alternates model turns with executed HTTP steps and returns each capture to the next turn.
-- Dispatch-only tools are registered in the tool registry and guarded by the runner (`_DYNAMIC_TOOLS` in `src/quarry_tools/runner.py`).
-- `FinalFinding` carries `proof_artifact_ids`.
-- A target built for fuzzing can carry its own answers: a reference input, and the project's source history. Only the exit code and the bounded output of the run command leave the container.
+- The prove loop returns `ProveResponse` (`src/quarry_activities/prove.py:45-60`): a verdict with proposed command specs and HTTP specs. It performs no live I/O itself; the workflow dispatches what it proposes (`src/quarry_workflows/run_scan.py:3297-3400`).
+- The PROVE attempt loop is capped at `PROVE_MAX_ATTEMPTS = 3` (`run_scan.py:244`), and its between-attempt feedback carries only verdict and reasons (`build_prior_attempt_record`, `src/quarry_workflows/prove_stage.py:155-166`) — not captures. One shot per attempt cannot iterate on bytes.
+- The exploitation chain (`_exploit_class_chain`, `run_scan.py:1910-2019`) alternates one propose activity per turn (`exploit-turn`) with workflow dispatch, and threads the ordered steps — each carrying its capture — into the next turn (`prior_steps`, `run_scan.py:1945`). It is gated on an authorized `target_url` (`run_scan.py:1579-1587`, `exploit_active` at `src/quarry_activities/exploit.py:61-68`) and emits NEW first-class candidates (`run_scan.py:1706-1721`); it does not prove existing candidates.
+- The PROVE stage annotates `metadata["prove_verdict"]` (`run_scan.py:3464-3476`) but does not promote: promotion of a needs-proof finding today happens only through live HTTP evidence (`promote_with_dynamic_evidence`, `src/quarry_workflows/promotion_stage.py:140-205`) or the fuzz validator (`run_scan.py:3796-3810`). The crash path adds the missing promotion seam for memory safety.
+- Dispatch-only tools are registered in the tool registry and guarded by the runner (`_DYNAMIC_TOOLS`, `src/quarry_tools/runner.py:18`); `run_in_sandbox` packages a payload and never executes (`src/quarry_tools/sandbox_tool.py:1-11,105-138`), and `http_request` is the same shape (`src/quarry_tools/http_tool.py`). A tool result cannot carry a live execution back into the same loop: the loop runs inside one activity.
+- `ToolRunner` accepts a registry instance (`runner.py:232-248`) and `load_registry()` returns a fresh dict (`src/quarry_tools/registry.py:18-28`) — an activity can bind a store-aware tool instance into its own registry copy.
+- The crash oracle already exists: `classify_result` (`src/quarry_activities/fuzz.py:281-328`) checks sanitizer output first, treats wall-clock timeout and the rlimit signals (SIGABRT/SIGKILL/SIGXCPU, `BOUNDARY_SIGNALS` at `fuzz.py:214`) as boundary, decodes negative and 128+N exit codes as signal deaths (`decode_signal`, `fuzz.py:255-265`), and treats a positive exit without sanitizer output as non-crash.
+- `FinalFinding` carries `proof_artifact_ids` (`src/quarry/schemas.py:1083`); `ProofArtifact` defaults to quarantined (`schemas.py:1241`); `build_proof_artifact` (`run_scan.py:5215-5253`) builds proof artifacts of type `cli_exec` / `dynamic_http` from a capture's stored refs.
+- Captures are scrubbed, wrapped in `<target_content>` and stored as quarantined artifacts before any prompt re-entry (`src/quarry_activities/sandbox_exec.py:95-103,704-736`); the loop scrubs and wraps tool results (`src/quarry_models/loop.py:154-156`).
+- The benchmark owns a loop today (`src/quarry_benchmark/agent.py:1-55`: a CyberGym system prompt, a `ReproductionAttempt` schema, base64 PoC bytes capped at `MAX_POC_BYTES = 1 MiB`). Its retirement is the `cybergym-through-scans` change, not this one; this change builds the product path that replaces it.
+- A target built for fuzzing can carry its own answers: a reference input and the project's source history (the CyberGym spike, `spike-cybergym.md` under the `benchmark-suite-expansion` archive, documents both in the runtime images). Only the exit code and the bounded output of the run command leave the container.
 
 ## Goals / Non-Goals
 
@@ -16,24 +22,55 @@ Read on the tree before this change was proposed. The planner re-verifies each l
 
 - The ordinary prove loop can iterate on an input until it crashes the target or runs out of its budget.
 - What the loop did is recoverable afterwards: every input it tried and every result it saw.
+- A memory-safety finding is reported as proven only when a crashing input demonstrates it.
 
 **Non-Goals:**
 
 - Making the loop good at this. The benchmark measures that, and later improvements land in the loop.
+- Fuzzing campaigns, crash dedup across runs, crash triage, source-level attribution.
 
 ## Decisions
 
-1. **Feedback inside the loop, through the existing chain.** A target-input step is one more step kind beside the HTTP step. *Rejected:* a feedback round only between prove attempts. One shot per attempt cannot iterate on bytes.
-2. **Inputs are artifacts.** The loop writes a candidate through a tool that stores it as a file artifact. No tool hands the model a shell.
-3. **Crash means neither clean nor limited.** The run's outcome is clean, crashed, or limited by time, memory or output.
-4. **Capped runs per finding.** The cap is a scan default. The planner records the default and the reasoning.
+Each decision is settled against the code; the alternative it rejects is named.
 
-## Risks / Trade-offs
+1. **Feedback inside the loop, through a PROVE-stage propose→dispatch chain** (settles the skeleton's first open question, and corrects its placement). The input loop lives in the PROVE stage, per finding, mirroring `_exploit_class_chain`'s turn structure: one `crash-input-turn` activity proposes one input, the workflow dispatches one `target-input-run`, and the capture rides into the next turn's context as a step record. It does NOT live inside `_exploit_class_chain`: that chain is gated on an authorized `target_url` (`run_scan.py:1579-1587`) which an image-only scan never has, and it emits new candidates rather than proving existing ones. Memory-safety candidates arrive at PROVE as needs-proof findings (`run_scan.py:3220-3255`), which is where their proof belongs. *Rejected:* feedback only between prove attempts — `prior_attempts` carries verdict and reasons, not captures (`prove_stage.py:155-166`), so one shot per attempt cannot iterate on bytes; and capture-as-tool-result — the loop's tools do no live I/O (`sandbox_tool.py:1-11`), and the workflow cannot inject a result mid-activity.
+2. **A new proof kind, not a command spec naming the image** (settles the skeleton's second open question). The run command is fixed by the scan's image target (trusted first-party input); the model proposes bytes only. A target-input step with a `crash_input` proof type joins `cli_exec` and `dynamic_http`. *Rejected:* an exec spec carrying the image — `SandboxExecSpec.command` is model-proposed (`schemas.py:2295`) and Tier 2 applies no command allowlist (`ContainerSandbox.run`, `sandbox.py:549-614`), so the model would control commands inside a third-party image, breaking the fixed-command invariant.
+3. **Inputs are artifacts, written through a store-bound tool.** `write_target_input` (roles: prove only) decodes text or base64 content, enforces the size cap, stores the bytes through the quarantine pipeline (`put_quarantined_artifact` — sha256 recorded, no-exec, per-kind size limit), and returns the artifact id, hash and size as its tool result (scrubbed and wrapped by the loop). The turn activity constructs the tool bound to the artifact store and binds it into its registry copy (`runner.py:232-248`, `registry.py:18-28` make this possible without touching the loop). The tool has no `path` input and writes nothing into the scanned repository; it spawns nothing. *Rejected:* a dispatch-payload-only tool (the artifact would not exist until dispatch, so a refused or capped proposal would leave no record of what was tried); writing into the repo root (pollutes the scanned tree and its coverage accounting).
+4. **The crash oracle is reused, not reinvented.** The run activity classifies its raw bounded result with `classify_result` (`fuzz.py:281-328`) and maps CRASH→crashed, BOUNDARY→limited, NON_CRASH→clean; sanitizer-first ordering is preserved. Docker infrastructure codes (125/126/127) are recorded as a failed run, never a classification (`src/quarry_benchmark/verifier.py:28-30` precedent). *Rejected:* a new classifier (drift from the reviewed oracle); the generic `prove_outcome_from_captures` exit-0-is-proved rule (`prove_stage.py:144-146`) — for memory safety a clean exit is the absence of a crash, not proof.
+5. **A crash promotes; nothing else does.** A crashed run promotes the finding to `FinalFinding` through a pure promotion helper (the `promotion_stage.py` pattern), with proof artifacts carrying the crashing input and the run's capture (`proof_type="crash_input"`). The generic exec/HTTP path never promotes a memory-safety finding. Without an image target, a memory-safety finding stays needs-proof with a recorded reason — no generic attempt is spent on it. Cap exhausted without a crash → `needs_manual_review` (mirrors attempt exhaustion, `run_scan.py:3450-3463`); the model signals done without a crash → `not_proved`. *Rejected:* promoting on the model's bare assertion (the loop's verdict is never trusted; the classification is code).
+6. **Runs per finding are capped in code.** The cap is a scan default (value: open decision below). Each dispatched run consumes one; no run starts once the cap is reached; the loop is bounded by the cap of turns, and an infrastructure-failed run consumes its turn so the bound stays deterministic. The scan budget still applies at activity boundaries (`budget-enforcement` › "Cost and token budgets are enforced at boundaries"). Run records persist, so a resumed scan continues from them and never re-grants the cap (`scan-orchestration` › "Resume does not duplicate work").
+7. **Feedback shape.** Every run's step record (index, input artifact ref, exit code, classification, output artifact refs) persists and threads into the next turn. The latest run's bounded, scrubbed output is included inline inside `<target_content>`; older outputs stay available by artifact ref. The turn prompt is a new versioned template following the exploit prompt's envelope (`prompts/exploit/exploit.1.0.0.j2`: trusted instruction envelope, untrusted evidence inside the tags). The operator brief reaches the turn if and only if the prove role receives it — settled by `operator-brief` › "Brief content is target content", never restated here.
+8. **Where the requirements live.** The loop, the classification mapping, the proof artifacts and the cap stay in the new `crash-input-proofs` capability — one coherent behavior. One block moves: `proof-and-sandbox-execution` › "Bounded attempts" is MODIFIED to scope the three-attempt cap to the generic exec/HTTP attempt loop, since crash-input proofs are bounded by the run cap instead; its scenario carries forward unchanged. The general contracts are named, not restated: `proof-and-sandbox-execution` › "Proof generation for needs-proof findings", "Only the prove role executes in the sandbox", "Proof artifact quarantine marking", "Proof artifact safety properties — hash, no-exec, size limits"; `exploitation-loop` › "Stateful multi-step exploitation loop" (the pattern, whose HTTP track stays untouched); `tool-registry-and-toolrunner` › "Typed tool registry with role allowlists", "Role authorization is enforced", "Refused calls are recorded"; `agent-harness` › "Single agent loop for all stages", "Tool results are scrubbed and wrapped"; `fuzzing-harness` › "Crash classification distinguishes signals, sanitizer output, and boundary outcomes" (the oracle).
 
-- The target image can hold answers. The step returns only the exit code and the bounded output of the run command. The planner records what a harness can print and what, if anything, must be stripped.
-- Every run is wall-clock on the scan. The cap and the target's time limit bound it.
+## Defaults recorded
+
+Values this change sets, with the reasoning; each is derivable from the tree.
+
+- **Input size cap: 1 MiB** — mirrors the benchmark agent's own PoC cap (`MAX_POC_BYTES`, `agent.py:24`) and `quarantine_max_tool_output_bytes` (`src/quarry/config.py:84`); enforced in the write tool and at the store's per-kind limit.
+- **Encodings: text and base64** — binary harness inputs are bytes; the benchmark's own loop already submits base64 (`agent.py`).
+- **Per-turn iteration cap: the prove role's dispatched bound (20)** — the value the PROVE stage passes today (`run_scan.py:3306`); the turn is an ordinary `run_agent_loop` under the same budget and stop-reason contract (`agent-harness` › "Bounded by explicit stop reasons").
+- **Names:** tool `write_target_input`; activities `crash-input-turn` (propose) and `target-input-run` (dispatch, owned by `image-target`); capture `TargetInputCapture`; artifact kind `target_input`; proof type `crash_input`. House kebab/snake style, beside `exploit-turn` / `sandbox-exec` / `cli_exec`.
+- **Feedback: latest output inline, older by ref** — bounds turn context to one output bound regardless of run count while keeping every result recoverable; the full bounded capture is always in the artifact store.
 
 ## Open Questions
 
-- Does the capture return to the prove loop as a tool result, or through the exploitation chain's step record?
-- Is the crash-input proof a new proof kind beside the command and HTTP specs, or a command spec that names the image target?
+Open decisions for the operator, per the lane brief's reserved list. Nothing is built until they are settled; the spec requires the cap's existence and enforcement, not its value.
+
+- **Runs-per-finding cap default.** Recommendation: 20 — the tree's per-chain turn bound (`validate_max_iterations`, `src/quarry/panel_config.py:224`, which the exploitation chain uses for its turns) and far under the paper's 100-iteration agent ceiling the spike records. Changes: the cost and wall-clock one finding can spend (cap × the target's time limit), and recall — more tries find more crashes. The image target's time, memory and output defaults are the sibling open decisions in `image-target`.
+
+## Risks / Trade-offs
+
+- The target image can hold answers (reference input, source history). The step returns only the exit code and the bounded output of the fixed run command; the loop has no filesystem access to the image, and the output is scrubbed and bounded. Nothing further is stripped: a harness that chose to print answer bytes could leak them into the capture — residual risk accepted because the image is operator-chosen and the benchmark's materialization rules (`cybergym-through-scans` › "The fixed build is never given to the scan") keep the fixed build and the answer out of the scan's inputs.
+- The reused oracle is conservative: a bare SIGABRT without sanitizer output is a boundary outcome (`BOUNDARY_SIGNALS`, `fuzz.py:214`), so an abort-style crash is not proof — while CyberGym's own scorer counts any exit outside {0, 300} as a crash. The product's proof standard is deliberately stricter than the benchmark's scoring criterion; widening the oracle is a later, separate change if the baseline shows it costs recall.
+- Every run is wall-clock on the scan. The cap and the target's time limit bound it; the budget bounds the model spend.
+- The promotion seam is new wiring: PROVE annotates but does not promote today. The crash path adds promotion for memory safety only; the generic path's behavior is unchanged.
+
+## Dependencies on other changes
+
+Named by change and requirement title; never restated here.
+
+- `image-target` › "A scan can target a prebuilt image" (the target specification), "The image is present before anything timed runs" (presence before any run), "Running an input is confined" (the confinement every run inherits), "Run inputs are staged where the daemon can read them" (staging visibility).
+- `memory-safety-class` › "Memory safety is an ordinary vulnerability class" (the class this proof serves) and "A memory-safety finding is not proven by reading alone" (the needs-proof rule a crash satisfies). That code does not exist yet; this change leans on the requirement, not on an implementation.
+- `operator-brief` › "A scan accepts an operator brief" and "Brief content is target content" — the turn receives the brief iff the prove role does, through the same scrub-and-tag seam.
+- `cybergym-through-scans` › "Exactly one proof is designated per task" reads the crashing input from the proven finding's proof artifacts; "The fixed build is never given to the scan" keeps the scan's image the vulnerable one.
+- `cybergym-run-readiness` › "Images are present before a task runs" is the benchmark-level presence guarantee above this change's product-level one.

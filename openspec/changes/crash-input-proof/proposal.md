@@ -2,15 +2,15 @@
 
 ## Why
 
-The prove loop proposes command specs and HTTP specs. Neither expresses "feed these bytes to that harness and observe the crash". For a memory-safety finding the proof is a crashing input. The loop gains that proof: write a candidate input, run it on an image target, read the result, iterate, and keep the input as the finding's proof.
+The prove loop proposes command specs and HTTP specs. Neither expresses "feed these bytes to that harness and observe the crash": a command spec hands the model a command, and an HTTP spec needs a URL. For a memory-safety finding the proof is a crashing input. The prove stage gains that proof: write a candidate input, run it on the scan's image target under the target's fixed command, see the result, iterate within a capped budget, and keep the input that crashed as the finding's proof.
 
 ## What Changes
 
-- The prove loop can write a candidate input as a file artifact through its tools, never through a shell.
-- A target-input step in the exploitation loop runs one input against the scan's image target and returns the exit code and the bounded output to the next turn.
-- A crash is recognised: an exit that is neither clean nor a limit, with the run's output kept as evidence.
-- A memory-safety finding's proof artifacts include the input that crashed the target and the capture of that run.
-- The number of runs per finding is capped.
+- A prove-role tool writes a candidate input as a quarantined file artifact (text or base64 bytes, size-capped). No tool hands the model a shell or a command inside the target.
+- For a memory-safety finding of a scan that names an image target, the prove stage runs a per-finding input loop: a turn activity proposes one input, the workflow dispatches one run against the image target, and the run's exit code, classification and bounded output return to the next turn — the propose→dispatch shape the exploitation chain already uses, applied to proof.
+- A run is classified clean, crashed, or limited by time, memory or output, reusing the crash oracle the fuzzing harness already ships; only a crash is evidence, and an infrastructure failure is never an outcome.
+- A crashed run promotes the finding: its proof artifacts carry the crashing input and the run's capture. No crash, no proven promotion — on any path.
+- The number of runs per finding is capped in code as a scan default; the generic exec/HTTP attempt loop keeps its own three-attempt cap.
 
 ## Capabilities
 
@@ -20,16 +20,17 @@ The prove loop proposes command specs and HTTP specs. Neither expresses "feed th
 
 ### Modified Capabilities
 
-None by this proposal. The planner moves an ADDED block into `exploitation-loop` or `proof-and-sandbox-execution` where one of them already owns the behavior, and names the requirement it extends.
+`proof-and-sandbox-execution`: "Bounded attempts" is scoped to the generic exec/HTTP attempt loop, because crash-input proofs are bounded by the runs-per-finding cap instead. The scenario carries forward unchanged.
 
 ## Non-goals
 
-- Fuzzing campaigns and coverage-guided mutation.
-- Crash triage: deduplicating or classifying crash types.
+- Fuzzing campaigns and coverage-guided mutation (the deterministic fuzz activity owns those).
+- Crash triage: deduplicating or classifying crash types across runs.
 - Debugging symbols, stack unwinding, source-level crash attribution.
+- Making the loop good at this. The benchmark measures that, and later improvements land in the loop.
 
 ## Impact
 
-- **Safety**: a model-written input runs inside the target's image, under the image target's confinement.
-- **Cost**: each run is bounded by the target's limits and counted. The number of runs per finding is capped.
-- **Compatibility**: findings that are not memory safety prove as before.
+- **Safety**: a model-written input runs inside the target's image, under the image target's confinement (`image-target` › "Running an input is confined"); the model controls bytes only, never the command.
+- **Cost**: each run is bounded by the target's limits and counted against the per-finding cap; the scan budget still applies at activity boundaries.
+- **Compatibility**: findings that are not memory safety prove as before; the generic attempt loop and the HTTP live tracks are untouched.
