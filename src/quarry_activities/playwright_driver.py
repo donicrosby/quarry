@@ -413,7 +413,7 @@ class PlaywrightBrowserSession:
     def storage_state(self) -> dict[str, Any]:
         return self._context.storage_state()
 
-    def session_storage(self) -> list[Any]:
+    def session_storage(self) -> list[list[str]]:
         """Return this page's ``sessionStorage`` entries as ``[name, value]`` pairs.
 
         ``storage_state()`` captures cookies and ``localStorage`` only; a token a

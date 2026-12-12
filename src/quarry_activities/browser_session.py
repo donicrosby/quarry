@@ -426,9 +426,9 @@ class _ThreadedBrowser:
             self._driver.run(self._inner.storage_state, timeout=self._deadline_s),
         )
 
-    def session_storage(self) -> list[Any]:
+    def session_storage(self) -> list[list[str]]:
         return cast(
-            "list[Any]",
+            "list[list[str]]",
             self._driver.run(self._inner.session_storage, timeout=self._deadline_s),
         )
 
@@ -578,28 +578,26 @@ def _register_session_secrets(browser: Any, scrubber: Scrubber) -> None:
     at any earlier point.
     """
     try:
-        state = browser.storage_state()
+        state = cast("dict[str, Any]", browser.storage_state())
     except Exception:  # noqa: BLE001 - best-effort; never fail a session on this
         state = {}
-    for cookie in state.get("cookies", []):
+    for cookie in cast("list[dict[str, Any]]", state.get("cookies") or []):
         value = cookie.get("value")
         if value:
             scrubber.register_secret(str(value))
-    for origin in state.get("origins", []):
-        for item in origin.get("localStorage", []):
+    for origin in cast("list[dict[str, Any]]", state.get("origins") or []):
+        items = cast("list[dict[str, Any]]", origin.get("localStorage") or [])
+        for item in items:
             value = item.get("value")
             if value:
                 scrubber.register_secret(str(value))
     try:
-        session_entries = browser.session_storage()
+        session_entries = cast("list[list[str]]", browser.session_storage())
     except Exception:  # noqa: BLE001 - best-effort; never fail a session on this
         return
-    for entry in session_entries or []:
-        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
-            continue
-        value = entry[1]
-        if value:
-            scrubber.register_secret(str(value))
+    for entry in session_entries:
+        if len(entry) >= 2 and entry[1]:
+            scrubber.register_secret(entry[1])
 
 
 def _finalize_har(session: _LiveSession) -> dict[str, Any] | None:
