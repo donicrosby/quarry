@@ -337,3 +337,62 @@ def test_validate_activity_litellm_panel_builds_litellm_client(tmp_path: Path) -
     assert len(received_policies) == 1
     assert received_policies[0].provider == "litellm"
     assert received_policies[0].model == "chutes/Qwen/Qwen3-235B-A22B"
+
+
+# ---------------------------------------------------------------------------
+# memory_safety: static reading never promotes; a demonstrated crash does
+# (memory-safety-class)
+# ---------------------------------------------------------------------------
+
+
+def _make_memory_safety_finding(*, crash_demonstrated: bool = False) -> CandidateFinding:
+    metadata = (
+        {"source": "fuzz", "crash_hash": "ab" * 32, "kind": "SIGSEGV", "signal": "11"}
+        if crash_demonstrated
+        else {}
+    )
+    return CandidateFinding(
+        id="cf-mem-1",
+        scan_id="scan-1",
+        workspace_id="ws-1",
+        vuln_class=VulnerabilityClass.MEMORY_SAFETY,
+        title="Heap buffer overflow in parse_header",
+        hypothesis="An attacker-controlled length reaches memcpy without a bounds check.",
+        affected_component="src/parser.c:42",
+        created_by="hunt-agent",
+        created_at=_NOW,
+        metadata=metadata,
+    )
+
+
+class TestMemorySafetyNeedsProof:
+    def test_static_validation_is_retained_needs_proof(self) -> None:
+        """A validator's 'validated' on static evidence alone does not promote."""
+        finding = _make_memory_safety_finding()
+        panel = _make_panel(validate_provider="litellm")
+        client = MockModelClient(default=ValidateResponse(verdict="validated"))
+
+        result = validate_impl(
+            finding=finding,
+            repo_path="/tmp/repo",
+            panel=panel,
+            client=client,
+        )
+
+        assert result.verdict == "needs_proof"
+        assert any("crash" in reason.lower() for reason in result.reasons)
+
+    def test_demonstrated_crash_promotes(self) -> None:
+        """A candidate carrying a recorded crash keeps the validated verdict."""
+        finding = _make_memory_safety_finding(crash_demonstrated=True)
+        panel = _make_panel(validate_provider="litellm")
+        client = MockModelClient(default=ValidateResponse(verdict="validated"))
+
+        result = validate_impl(
+            finding=finding,
+            repo_path="/tmp/repo",
+            panel=panel,
+            client=client,
+        )
+
+        assert result.verdict == "validated"
