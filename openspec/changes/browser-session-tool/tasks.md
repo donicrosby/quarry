@@ -72,38 +72,38 @@
 
 ## 4. Build: wedge containment and HAR credential-leak closure
 
-- [ ] Replace the executor driver with a hand-rolled daemon thread + queue so a wedged
+- [x] Replace the executor driver with a hand-rolled daemon thread + queue so a wedged
   evaluate cannot hang interpreter exit. Proof:
   `tests/unit/test_browser_session_activity.py::TestWedgeContainment::test_driver_thread_is_daemon`,
   `TestInterpreterExit::test_wedged_driver_cannot_hang_interpreter_exit`
-- [ ] On a driver-deadline miss, mark the session wedged and SIGKILL its Chromium tree (pid
+- [x] On a driver-deadline miss, mark the session wedged and SIGKILL its Chromium tree (pid
   resolved at launch, pid-reuse guarded); later actions fail fast with `session_wedged`;
   teardown kills the tree and re-runs Playwright stop. Proof: `TestWedgeContainment`,
   `tests/integration/test_browser_session_e2e.py::test_wedged_execute_js_reclaims_chromium_tree`
-- [ ] Extend the capture-boundary credential-header denylist with the common custom
+- [x] Extend the capture-boundary credential-header denylist with the common custom
   API-credential names. Proof:
   `tests/unit/test_playwright_driver.py::TestCustomCredentialHeaderRedaction`
-- [ ] Register `storage_state()` localStorage values in the scrubber (open_url and
+- [x] Register `storage_state()` localStorage values in the scrubber (open_url and
   finalization); pin redaction-stamp integrity on both sides. Proof:
   `TestLocalStorageSecretRegistration`, `TestRedactionStampIntegrity`,
   `tests/integration/test_browser_session_e2e.py::test_har_custom_header_and_localstorage_redaction`,
   `test_clean_har_is_stamped_not_required`
-- [ ] Document the exact credential-redaction coverage and residuals in
+- [x] Document the exact credential-redaction coverage and residuals in
   `docs/browser-session-tool.md`
 
 ## 5. Fix-forward onto the current tree
 
-- [ ] Bring the three source commits onto a fresh branch cut from `main`, in order
+- [x] Bring the three source commits onto a fresh branch cut from `main`, in order
   (`eaa5713`, `64cf50e`, `4af0aa2`); resolve the seven additive conflict hunks
   (`schemas.py`, `inputs.py` twice, `builtins.py` twice, `runner.py`, `Taskfile.yml`),
   keeping both sides
-- [ ] Scrub the publication-scan findings from file content and commit messages (internal
+- [x] Scrub the publication-scan findings from file content and commit messages (internal
   task ids, role names, sequence-letter labels); re-author every commit under the repository
   identity
-- [ ] Prove on the current tree: the named unit files plus the registration-parity and
+- [x] Prove on the current tree: the named unit files plus the registration-parity and
   server-lifespan tests pass; the gated real-Chromium suite passes with the Chromium build
   the pinned Playwright expects installed
-- [ ] Run the gate battery (`uv lock --check`, ruff check, ruff format --check, pyright,
+- [x] Run the gate battery (`uv lock --check`, ruff check, ruff format --check, pyright,
   prompt-lint, vulture) and `bash scripts/openspec-validate.sh` (`openspec: OK`)
 
 - The `AGENTS.md` architecture-table row is a protected instruction-file edit applied at
