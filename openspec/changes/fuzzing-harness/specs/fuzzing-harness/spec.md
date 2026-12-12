@@ -1,3 +1,9 @@
+# fuzzing-harness Specification
+
+## Purpose
+
+Deterministic, non-agentic fuzzing of a built target's attacker-controlled args channel: the fuzz activity mutates inputs by bit flip, byte insert, byte delete and dictionary substitution, runs each mutant in the sandbox under a capped run budget, and classifies signal deaths and sanitizer reports as crashes while rlimit kills and timeouts stay boundary outcomes. Unique crashes dedup by output hash and reach the pipeline as candidate findings through a dedicated validator, dispatched only under single-class focus. No model is invoked.
+
 ## ADDED Requirements
 
 ### Requirement: Deterministic non-agentic fuzz activity

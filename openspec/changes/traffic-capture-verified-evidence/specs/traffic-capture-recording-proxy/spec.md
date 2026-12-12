@@ -1,3 +1,9 @@
+# traffic-capture-recording-proxy Specification
+
+## Purpose
+
+Total capture of agent HTTP through a single recording MITM proxy: a mitmproxy sidecar on the compose internal network records each proxied exchange as a content-addressed blob, indexed in SQLite by normalized URL template, status and time. Infrastructure traffic — model providers, Temporal, auth hosts — is excluded via NO_PROXY, and the proxy port is never published to the host. The raw capture store is disposable: host-scoped export archives a target's traffic before reclamation, and operators query or snapshot the index for ground-truth exchanges.
+
 ## ADDED Requirements
 
 ### Requirement: Single MITM proxy funnel for all agent HTTP

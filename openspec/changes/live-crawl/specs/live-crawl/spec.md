@@ -1,3 +1,9 @@
+# live-crawl Specification
+
+## Purpose
+
+A host-guarded crawler that builds a crawl-derived live attack map: the crawl activity breadth-first fetches same-host pages with httpx, extracts links, forms (read, never submitted) and client-side routes from script bundles, and accepts caller-supplied rendered DOM for JavaScript-heavy pages. Every request is checked against allowed_hosts before egress — an empty allowlist refuses all traffic — bodies are size-capped and scrubbed, and traversal is bounded by a maximum page count. Entries carry source=crawl so downstream live stages distinguish them from code-analysis entries.
+
 ## ADDED Requirements
 
 ### Requirement: Crawl activity builds a crawl-derived live attack map

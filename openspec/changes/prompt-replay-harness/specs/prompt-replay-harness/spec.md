@@ -1,3 +1,9 @@
+# prompt-replay-harness Specification
+
+## Purpose
+
+Single-stage replay of an agentic activity against a prior scan's persisted state, so a prompt or logic change can be evaluated without re-running the pipeline. The quarry_replay harness reconstructs one stage's inputs (hunt, gapfill, validate, prove, trace or recon) from the scan database and artifact store, fails loudly on a missing input instead of fabricating one, and routes models through the same panel resolution as a real scan. Replay is read-only against scan state and tags its invocations so replay spend never pollutes scan provenance; an explicit mock mode labels its output.
+
 ## ADDED Requirements
 
 ### Requirement: Replay a single agentic stage against prior scan state

@@ -1,3 +1,9 @@
+# finding-contract Specification
+
+## Purpose
+
+The structured severity-rationale contract on findings: SeverityRationale decomposes a severity label into impact, exploitability and reachability slots with evidence pointers, so a label means the same thing from any emitter. The schema requires it on every candidate and final finding, backfills pre-contract records with a legacy marker and flags model-omitted slots instead of fabricating prose. Promotion copies it verbatim, and the report renders it as Impact, Exploitability and Reachability subsections.
+
 ## ADDED Requirements
 
 ### Requirement: Structured severity rationale on findings

@@ -1,4 +1,8 @@
-# supply-chain-hardening Delta
+# supply-chain-hardening Specification
+
+## Purpose
+
+Integrity controls for the project's own build and release pipeline, not for scan targets: CI refuses any GitHub Action or remote pre-commit hook not pinned to a full commit SHA, dependency updates wait out a seven-day minimum release age, and every released container image is cosign-signed with a CycloneDX SBOM attached. A documented threat model covers action compromise, dependency substitution, registry poisoning and signing-key compromise. The release workflow, contributors and end users verifying images consume these guarantees; scan behavior is unchanged.
 
 ## ADDED Requirements
 

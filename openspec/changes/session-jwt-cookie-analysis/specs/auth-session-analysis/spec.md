@@ -1,3 +1,9 @@
+# auth-session-analysis Specification
+
+## Purpose
+
+Deterministic analysis of the session tokens and cookies a live target actually emits: the analyzer runs inside the HTTP request activity, only for auth-bearing requests, reading raw multi-value Set-Cookie headers before they collapse. It checks JWT structure (alg=none, missing exp/iat), cookie attributes (Secure, HttpOnly, SameSite) and token quality (length, entropy, predictable patterns), emitting fingerprinted AUTH candidate findings. Emitted text carries placeholders, never raw token material; the normal dedup and report pipeline consumes the findings.
+
 ## ADDED Requirements
 
 ### Requirement: Session token extraction from live HTTP responses

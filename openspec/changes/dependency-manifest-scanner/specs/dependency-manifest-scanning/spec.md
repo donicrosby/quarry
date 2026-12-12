@@ -1,3 +1,9 @@
+# dependency-manifest-scanning Specification
+
+## Purpose
+
+Static supply-chain screening of the dependency manifests a scan already clones: requirements.txt, pyproject.toml, package.json, Cargo.toml and go.mod. The dependency-risk-scanner activity runs deterministically before recon, with no model calls and no network, flagging unpinned versions, git/URL-sourced dependencies, configured typosquat patterns, npm install hooks and curl-pipe-shell scripts as SUPPLY_CHAIN candidate findings. The normal validate and dedup pipeline consumes them like any other candidate.
+
 ## ADDED Requirements
 
 ### Requirement: Deterministic manifest parsing without model calls

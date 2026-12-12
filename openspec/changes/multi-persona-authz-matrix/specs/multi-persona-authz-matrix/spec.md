@@ -1,3 +1,9 @@
+# multi-persona-authz-matrix Specification
+
+## Purpose
+
+Route-level authorization testing across personas: a TargetAuthorization declares named personas bound to auth profiles and host/path scopes, and the authz_matrix stage probes each attack-map endpoint as every persona. Violations fire only on declared ground truth — 2xx on expected-denied paths, or same-privilege personas seeing different status classes — never on body-hash differences, and map to the existing AUTH and SECURITY_MISCONFIGURATION classes. The live-exploit chain selects personas workflow-side; zero personas preserves single-authorization behavior.
+
 ## ADDED Requirements
 
 ### Requirement: Persona definition binds auth profile to scope
