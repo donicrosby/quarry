@@ -16,9 +16,9 @@
 
 ## 4. Review
 - The landing ticks these boxes once both reviews pass.
-- [ ] 4.1 Independent review of the spec passes
-- [ ] 4.2 Independent review of the guard passes
+- [x] 4.1 Independent review of the spec passes
+- [x] 4.2 Independent review of the guard passes
 
 ## 5. Archive
 - Performed by the landing.
-- [ ] 5.1 Archive through the CLI — proof: `npx -y @fission-ai/openspec@2.2.0 validate auth-profile-must-resolve --strict` then `npx -y @fission-ai/openspec@2.2.0 archive auth-profile-must-resolve --yes`; `bash scripts/openspec-validate.sh` prints `openspec: OK` after the fold
+- [x] 5.1 Archive through the CLI — proof: `npx -y @fission-ai/openspec@2.2.0 validate auth-profile-must-resolve --strict` then `npx -y @fission-ai/openspec@2.2.0 archive auth-profile-must-resolve --yes`; `bash scripts/openspec-validate.sh` prints `openspec: OK` after the fold
