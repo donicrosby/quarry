@@ -8,7 +8,7 @@ The prove loop proposes command specs and HTTP specs. Neither expresses "feed th
 
 - A prove-role tool writes a candidate input as a quarantined file artifact (text or base64 bytes, size-capped). No tool hands the model a shell or a command inside the target.
 - For a memory-safety finding of a scan that names an image target, the prove stage runs a per-finding input loop: a turn activity proposes one input, the workflow dispatches one run against the image target, and the run's exit code, classification and bounded output return to the next turn — the propose→dispatch shape the exploitation chain already uses, applied to proof.
-- A run is classified clean, crashed, or limited by time, memory or output, reusing the crash oracle the fuzzing harness already ships; only a crash is evidence, and an infrastructure failure is never an outcome.
+- A run is classified clean, crashed, or limited by time or memory, reusing the crash oracle the fuzzing harness already ships; only a crash is evidence, and an infrastructure failure is never an outcome.
 - A crashed run promotes the finding: its proof artifacts carry the crashing input and the run's capture. No crash, no proven promotion — on any path.
 - The number of runs per finding is capped in code as a scan default; the generic exec/HTTP attempt loop keeps its own three-attempt cap.
 

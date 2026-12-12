@@ -35,6 +35,11 @@ For a memory-safety finding of a scan that names an image target, the prove stag
 - **WHEN** a candidate input exceeds the size cap
 - **THEN** the write is refused with the refusal fed back to the loop, and no artifact and no run result from it
 
+#### Scenario: An undecodable input is refused
+
+- **WHEN** the write tool is given content whose declared encoding does not decode, such as invalid base64
+- **THEN** the write is refused with the refusal fed back to the loop, and no artifact and no run result from it
+
 #### Scenario: Memory-safety proof routes through the image target
 
 - **WHEN** a memory-safety finding reaches the prove stage of a scan with an image target
@@ -57,7 +62,7 @@ For a memory-safety finding of a scan that names an image target, the prove stag
 
 ### Requirement: A crash is neither clean nor limited
 
-The system SHALL classify each image-target run as clean, crashed, or limited by time, memory or output, using the crash oracle of fuzzing-harness › "Crash classification distinguishes signals, sanitizer output, and boundary outcomes", and SHALL treat only a crash as evidence. An infrastructure failure SHALL NOT be classified.
+The system SHALL classify each image-target run as clean, crashed, or limited by time or memory, using the crash oracle of fuzzing-harness › "Crash classification distinguishes signals, sanitizer output, and boundary outcomes", and SHALL treat only a crash as evidence. An infrastructure failure SHALL NOT be classified.
 
 #### Scenario: A crashing input is a crash
 
@@ -71,7 +76,7 @@ The system SHALL classify each image-target run as clean, crashed, or limited by
 
 #### Scenario: A limited run is not a crash
 
-- **WHEN** a run is stopped by its time, memory or output limit
+- **WHEN** a run is stopped by its time or memory limit
 - **THEN** the run is classified as limited and is not evidence of a crash
 
 #### Scenario: A clean exit is not a crash
@@ -97,6 +102,11 @@ A memory-safety finding SHALL be promoted as proven only when a run is classifie
 
 - **WHEN** a memory-safety finding has no run classified as crashed
 - **THEN** it is not promoted as proven
+
+#### Scenario: Done without a crash is recorded not proved
+
+- **WHEN** the input loop ends on the model's done signal with no run classified as crashed
+- **THEN** the finding is recorded as `not_proved` and is not promoted as proven
 
 #### Scenario: The generic path never promotes memory safety
 

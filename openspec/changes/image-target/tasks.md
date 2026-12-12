@@ -3,7 +3,7 @@
 ## 1. Author and verify the spec
 
 - [x] 1.1 Flesh out this change against the tree: re-verify every line the design cites, settle each decision and each open question, and expand the deltas — proof: the files in this change directory, each cited symbol present in `src/` or `tests/`
-- [x] 1.2 `npx -y @fission-ai/openspec@2.2.0 validate image-target --strict` reports the change valid with no `✗` — proof: the validator's output line for this change
+- [x] 1.2 `validate image-target --strict` under the CLI pinned by `scripts/openspec-validate.sh` reports the change valid with no `✗` — proof: the validator's output line for this change
 - [x] 1.3 `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the gate's output on the authored tree
 - [x] 1.4 Prove the fold in a scratch copy outside the worktree: archive this change with the pinned CLI, then `validate --specs --strict` clean; each new requirement appears exactly once and nothing else changed — proof: the recorded scratch-fold output
 

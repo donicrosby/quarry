@@ -66,7 +66,7 @@ The system SHALL pull or confirm the image before any timed or scored step of th
 
 ### Requirement: Running an input is confined
 
-A run against an image target SHALL execute the target's fixed argument vector with no shell, SHALL mount the input read-only at the placeholder path, SHALL have no network unless the scan opts in through a destination-set policy, and SHALL be bounded in time, memory and output.
+A run against an image target SHALL execute the target's fixed argument vector with no shell, SHALL mount the input read-only at the placeholder path, SHALL have no network unless the scan opts in through a destination-set policy, and SHALL be bounded in time, memory and output, with the time limit within the enforced range.
 
 #### Scenario: A confined run
 
@@ -77,6 +77,11 @@ A run against an image target SHALL execute the target's fixed argument vector w
 
 - **WHEN** a resolved image target specification lacks a time, memory or output bound
 - **THEN** the submission is refused and the message names the missing bound
+
+#### Scenario: A time limit outside the enforced range is refused
+
+- **WHEN** a resolved image target specification carries a time limit outside the enforced range of 1–60 seconds
+- **THEN** the submission is refused and the message names the enforced range
 
 #### Scenario: The input cannot be written
 
