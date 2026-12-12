@@ -836,7 +836,7 @@ def browser_session_impl(inp: BrowserSessionActivityInput) -> dict[str, Any]:
 
 @activity.defn(name="browser-session")
 def browser_session_activity(inp: BrowserSessionActivityInput) -> dict[str, Any]:
-    """Temporal activity: dispatch one browser action on the quarry-control queue.
+    """Temporal activity: dispatch one browser action on the quarry-dynamic worker.
 
     Returns a JSON-serializable dict.  Lifecycle and containment failures are
     reported as named ``error`` payloads (never raised) so the agent can recover.
