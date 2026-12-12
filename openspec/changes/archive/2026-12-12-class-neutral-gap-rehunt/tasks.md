@@ -20,8 +20,8 @@
 - [x] 3.6 Regression: module gaps, hunter gaps, and exploratory injection unchanged with empty `class_gaps` — proof: `env -u UV_PROJECT_ENVIRONMENT uv run pytest tests/unit/test_gapfill_activity.py tests/unit/test_coverage_loop.py tests/unit/test_coverage_activity.py tests/integration/test_iterative_coverage_loop.py` green, including `test_no_tasks_when_no_real_gaps`.
 
 ## 4. Review
-- [ ] 4.1 Independent review of the spec passes
-- [ ] 4.2 Independent review of the build passes
+- [x] 4.1 Independent review of the spec passes
+- [x] 4.2 Independent review of the build passes
 
 ## 5. Archive
-- [ ] 5.1 Archive through the CLI: `npx -y @fission-ai/openspec@2.2.0 validate class-neutral-gap-rehunt --strict` then `archive class-neutral-gap-rehunt --yes` — proof: the CLI's `Change 'class-neutral-gap-rehunt' archived as …` line and `openspec: OK` after (performed by the landing, which ticks the review boxes once both verdicts are PASS).
+- [x] 5.1 Archive through the CLI: `npx -y @fission-ai/openspec@2.2.0 validate class-neutral-gap-rehunt --strict` then `archive class-neutral-gap-rehunt --yes` — proof: the CLI's `Change 'class-neutral-gap-rehunt' archived as …` line and `openspec: OK` after (performed by the landing, which ticks the review boxes once both verdicts are PASS).
