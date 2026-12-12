@@ -97,13 +97,18 @@ granted, not run. Reporting it as `class_rehunt_exhausted` would claim a hunt
 that never happened, so the floor distinguishes the two states.
 
 **Hunted vs minted-but-unhunted.** Task `status` is not the signal — a minted
-task stays `status="pending"` and the hunt does not rewrite the task row. A
-re-hunt was hunted when the round it is stamped for executed: its `cell_key` is
-among the hunted cells (`hunted_cells`), or on resume its `round_index` precedes
-the resume cursor (that round completed in a prior run). It is minted-but-
-unhunted when the loop stopped before that round ran — exactly a task the
-round-scoped resume path (`round_index >= start_round`) would re-queue. The
-distinction is resume-stable and unit-tested.
+task stays `status="pending"` and the hunt does not rewrite the task row. One
+test decides, resume-stable: a re-hunt is minted-but-unhunted exactly when the
+round-scoped resume path would re-queue it (`round_index >= start_round` on a
+round cursor) — the loop stopped before its round ran. It is hunted otherwise:
+its `cell_key` is among the hunted cells (`hunted_cells`), or its round
+completed in a prior run (the resume path does not re-queue it). A loop-done
+resume cursor — the sentinel `LOOP_DONE` (`src/quarry_workflows/run_scan.py`),
+returned for every COVERAGE-or-later marker — re-queues nothing: that path
+empties the queue, so no re-hunt is driven again. A re-hunt whose stamped round
+completed in a prior run classifies hunted; one whose round never ran (a budget
+stop before its round) stays minted and keeps its honest token. The distinction
+is unit-tested.
 
 **Choice (c): the forced round drives the pending re-hunt.** On a non-budget
 stop the forced round hunts the minted-but-unhunted re-hunt task itself — same
@@ -275,8 +280,10 @@ queue through the existing round-scoped resume path. A driven minted-but-unhunte
 re-hunt is already persisted with `round_index = N+1` (the forced round's index),
 so it re-enters the same path with its own id and is not re-emitted; the
 hunted-vs-minted distinction reads the resume cursor, so a re-hunt hunted in a
-prior run is never driven again. A history containing the forced round replays
-deterministically (the
+prior run is never driven again. On a loop-done cursor the queue is emptied
+instead of re-queued: a re-hunt whose round completed in a prior run classifies
+hunted, and the resumed floor drives none of them. A history containing the
+forced round replays deterministically (the
 `test_multi_round_history_replays_deterministically` Replayer pattern).
 
 ## Structural constraint

@@ -22,8 +22,8 @@ rounds SHALL run (default 1).
 #### Scenario: Never-hunted requested class is forced
 
 - **WHEN** the loop stops on a reason other than budget (or its body never ran)
-  and requested class C has no hunt task at all and is not excluded by a
-  `vuln_class` scope exclusion
+  and requested class C has no hunt task at all, no re-hunt task for C, and is
+  not excluded by a `vuln_class` scope exclusion
 - **THEN** the floor forces it, because its `candidate_count` is zero
 
 #### Scenario: All classes covered — no forced pass, no event
@@ -91,8 +91,9 @@ rounds SHALL run (default 1).
 
 #### Scenario: Terminal class-wide cell is not forced
 
-- **WHEN** credibility is enabled and the class-wide cell `(".", C)` is
-  `terminal_uncovered`
+- **WHEN** credibility is enabled, requested class C is at zero candidates with
+  no re-hunt task for C, C is not excluded by a `vuln_class` scope exclusion,
+  and C's class-wide cell `(".", C)` is `terminal_uncovered`
 - **THEN** the floor mints no forced task for C and the class-level row's
   reason is `terminal_uncovered`
 
