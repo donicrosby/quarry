@@ -6,8 +6,17 @@ quarry_models/prompting.py.
 
 from __future__ import annotations
 
-from quarry.schemas import ScopeExclusion
+from datetime import UTC, datetime
+
+from quarry.schemas import (
+    AgentTask,
+    ScanProfile,
+    ScopeExclusion,
+    VulnerabilityClass,
+    local_scan_profile,
+)
 from quarry_models.prompting import build_exclusion_block, build_prompt
+from quarry_workflows.run_scan import select_runnable_hunt_tasks
 
 # ---------------------------------------------------------------------------
 # build_exclusion_block — standalone
@@ -120,3 +129,43 @@ def test_injection_cannot_remove_exclusion_block() -> None:
     # The exclusion block must still be present in the system message
     system_content = built.messages[0].content
     assert "/admin-panel" in system_content
+
+
+# ---------------------------------------------------------------------------
+# A vuln_class exclusion of memory_safety drops it after focus resolution
+# (memory-safety-class)
+# ---------------------------------------------------------------------------
+
+
+def _memory_safety_task() -> AgentTask:
+    return AgentTask(
+        id="task-memory-safety",
+        scan_id="scan-1",
+        role="hunt",
+        task_name="hunt-memory_safety-src",
+        vuln_class=VulnerabilityClass.MEMORY_SAFETY,
+        scope="src/",
+        status="pending",
+        created_at=datetime(2026, 6, 9, tzinfo=UTC),
+    )
+
+
+def test_vuln_class_exclusion_drops_memory_safety_after_focus() -> None:
+    profile = local_scan_profile(vuln_classes=[VulnerabilityClass.MEMORY_SAFETY])
+    selected = select_runnable_hunt_tasks([_memory_safety_task()], profile)
+    assert [task.vuln_class for task in selected] == [VulnerabilityClass.MEMORY_SAFETY]
+
+    excluded = profile.model_copy(
+        update={
+            "scope_exclusions": [
+                ScopeExclusion(
+                    kind="vuln_class",
+                    value="memory_safety",
+                    reason="memory-safety work is not in this engagement",
+                    block_dynamic=True,
+                )
+            ]
+        }
+    )
+    assert isinstance(excluded, ScanProfile)
+    assert select_runnable_hunt_tasks([_memory_safety_task()], excluded) == []

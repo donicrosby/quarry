@@ -43,6 +43,7 @@ EXPECTED_CLASSES = {
     VulnerabilityClass.SUPPLY_CHAIN,
     VulnerabilityClass.TEMPFILE_RACE,
     VulnerabilityClass.TERMINAL_ESCAPE,
+    VulnerabilityClass.MEMORY_SAFETY,
 }
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

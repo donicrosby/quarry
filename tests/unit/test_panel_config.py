@@ -339,3 +339,25 @@ def test_scan_defaults_prove_max_concurrent_parses_from_toml(tmp_path: Path) -> 
     )
     cfg = load_quarry_config(path=toml_path)
     assert cfg.scan_defaults.prove_max_concurrent == 2
+
+
+# ---------------------------------------------------------------------------
+# memory_safety — a class selectable like any other (memory-safety-class)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_focus_selects_memory_safety() -> None:
+    result = resolve_focus(cli_focus=["memory_safety"], config_focus=[])
+    assert result == [VulnerabilityClass.MEMORY_SAFETY]
+
+
+def test_resolve_focus_default_includes_memory_safety() -> None:
+    """No focus specified anywhere: the default is every class, memory safety too."""
+    result = resolve_focus(cli_focus=None, config_focus=[])
+    assert VulnerabilityClass.MEMORY_SAFETY in result
+
+
+def test_resolve_focus_valid_class_list_names_memory_safety() -> None:
+    with pytest.raises(ValueError) as exc_info:
+        resolve_focus(cli_focus=["not_a_class"], config_focus=[])
+    assert "memory_safety" in str(exc_info.value)

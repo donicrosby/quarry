@@ -120,6 +120,11 @@ class VulnerabilityClass(StrEnum):
     # to a terminal without ANSI/escape-sequence sanitization.
     TEMPFILE_RACE = "tempfile_race"
     TERMINAL_ESCAPE = "terminal_escape"
+    # Memory-safety defects in systems-language targets (buffer overflows,
+    # use-after-free, uninitialized reads). One class; the bug kind is prose in
+    # the finding's title and hypothesis, never a separate enum member. A
+    # finding of this class is needs_proof unless a crash demonstrates it.
+    MEMORY_SAFETY = "memory_safety"
 
 
 class TriageLabel(StrEnum):

@@ -2394,21 +2394,9 @@ class RunScanWorkflow:
             await _persist_scan_stage(scan_input.db_path, scan.id, "HUNT")
         else:
             self._current_stage = "HUNT"
-            # Drop 1: focus guard (structural enforcement of --focus)
-            focused_tasks = [
-                t
-                for t in round_tasks
-                if t.vuln_class is not None and t.vuln_class in scan.profile.vuln_classes
-            ]
-            # Drop 2: exclusion guard (always wins over focus)
-            excluded_classes = {
-                exc.value for exc in scan.profile.scope_exclusions if exc.kind == "vuln_class"
-            }
-            runnable_tasks = [
-                t
-                for t in focused_tasks
-                if t.vuln_class is not None and t.vuln_class.value not in excluded_classes
-            ]
+            # Focus guard, then the exclusion guard (an exclusion always wins
+            # over focus). Shared with tests as a pure helper.
+            runnable_tasks = select_runnable_hunt_tasks(round_tasks, scan.profile)
 
             max_concurrent = scan_input.hunt_max_concurrent
             semaphore = asyncio.Semaphore(max_concurrent)
@@ -5576,6 +5564,34 @@ def split_hunt_result(result: object) -> tuple[list[dict[str, Any]], list[dict[s
     if isinstance(result, list):
         return cast(list[dict[str, Any]], result), []
     return [], []
+
+
+def select_runnable_hunt_tasks(tasks: list[AgentTask], profile: ScanProfile) -> list[AgentTask]:
+    """Apply the HUNT stage's two structural guards to a round's tasks.
+
+    Drop 1 (focus guard): a task runs only when its class is in the profile's
+    resolved focus. A class-less task (an unconstrained exploratory task) is not
+    class-driven and does not pass this guard.
+
+    Drop 2 (exclusion guard): a ``vuln_class`` scope exclusion always wins over
+    focus — an excluded class is dropped even when the focus selects it.
+
+    Pure function: the workflow calls it, and tests exercise the guards without a
+    workflow run.
+    """
+    focused = [
+        task
+        for task in tasks
+        if task.vuln_class is not None and task.vuln_class in profile.vuln_classes
+    ]
+    excluded_classes = {
+        exclusion.value for exclusion in profile.scope_exclusions if exclusion.kind == "vuln_class"
+    }
+    return [
+        task
+        for task in focused
+        if task.vuln_class is not None and task.vuln_class.value not in excluded_classes
+    ]
 
 
 def _join_path(root: str, *parts: str) -> str:
