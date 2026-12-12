@@ -98,7 +98,7 @@ Evidence artifacts SHALL carry the quarantine flag defined in proof-artifact-qua
 (quarantine flag set true at creation, no-exec on binary content, size limits per kind,
 local-only by default) so evidence ingestion from hostile traffic is treated as untrusted
 data under quarantine semantics. (VERIFIED: proof-artifact-quarantine spec — quarantine
-flag, no-exec, size limits, local-only-by-default. REF: B17 t_57f46027.)
+flag, no-exec, size limits, local-only-by-default. REF: B17.)
 
 #### Scenario: evidence-enters-quarantine
 
