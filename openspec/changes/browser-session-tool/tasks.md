@@ -144,3 +144,12 @@
   every routed request in the guard (abort + `blocked_requests`). Proof:
   `tests/unit/test_playwright_driver.py::TestScopeExclusionRouteGuard`,
   `tests/integration/test_browser_session_e2e.py::test_in_session_navigation_to_excluded_path_is_aborted`
+- [x] Install the network-layer guard on every page of the context — the page the session
+  opens with, each page `context.on("page")` reports, and, from the route guard, before a
+  page's first request is continued — and decide a popup's first navigation in the route
+  guard, whose page target does not exist yet (fetch with `max_redirects=0`; refuse a 3xx,
+  fulfill a final response). Proof:
+  `tests/unit/test_playwright_driver.py::TestGuardWiring::test_network_guard_covers_every_page_the_context_opens`,
+  `tests/unit/test_playwright_driver.py::TestNavigationBeforeTarget`,
+  `tests/integration/test_browser_session_e2e.py::test_popup_window_open_redirect_hop_reaches_no_wire`,
+  `tests/integration/test_browser_session_e2e.py::test_popup_blank_link_click_redirect_hop_reaches_no_wire`

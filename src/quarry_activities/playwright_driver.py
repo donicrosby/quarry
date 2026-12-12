@@ -24,7 +24,9 @@ Security posture (defense-in-depth, never the primary gate):
 - A network-layer guard (:meth:`PlaywrightBrowserSession._install_network_guard`,
   Chromium's CDP ``Fetch`` domain) host-checks every request Chromium issues —
   including each redirect hop of a continued request, which ``context.route``
-  does not see — and fails a disallowed one before it egresses.
+  does not see — and fails a disallowed one before it egresses. It is installed
+  on every page of the context, not only the first: a popup is a new target, and
+  its redirect hop would otherwise escape every guard.
 - Every page operation carries a per-action timeout
   (:class:`BrowserActionTimeoutError` on expiry) and ``close`` is idempotent so it
   is safe from a ``finally`` block during sandbox-deadline handling.
@@ -44,6 +46,7 @@ for, not rendering secrets in the first place.
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import json
 from typing import TYPE_CHECKING, Any, cast
@@ -304,7 +307,13 @@ class PlaywrightBrowserSession:
         self._context: Any = None
         self._page: Any = None
         self._har_recorder: HarRecorder | None = None
-        self._cdp: Any = None
+        # One CDP ``Fetch`` session per page: a session covers a single target, so
+        # a popup (a new target) needs its own. ``_guarded_pages`` keys by
+        # ``id(page)`` and holds the page, so a collected page's id is never
+        # reused while its session is still registered.
+        self._cdp_sessions: list[Any] = []
+        self._guarded_pages: dict[int, Any] = {}
+        self._on_page = self._install_page_network_guard
         # URLs refused by the request-level host guard (Layer 6 defense-in-depth:
         # redirects, JS beacons, and subresource loads all pass through routing).
         # Surfaced to the activity so a caller can see the guard actually fired.
@@ -474,9 +483,26 @@ class PlaywrightBrowserSession:
         does not follow redirects, so a 3xx to a disallowed host is refused here
         instead of being fetched by the driver. The browser's own follow-up hop
         is checked by the network-layer guard (``_on_fetch_request_paused``).
+
+        A request that no page of the context owns has no network-layer guard to
+        lean on; its redirect hop is decided here
+        (:meth:`_guard_navigation_before_target`).
         """
         url = str(route.request.url)
         if self._refusal_reason(url) is not None:
+            self._block(url)
+            route.abort()
+            return
+        page = self._request_page(route.request)
+        if page is None:
+            self._guard_navigation_before_target(route, url)
+            return
+        # A page's first request can be routed before the context's ``page`` event
+        # installed that page's network-layer guard (a popup starts loading its
+        # URL as it is created). Installing here, before the request is
+        # continued, means no page can follow a redirect to a disallowed host
+        # unguarded; a page that cannot be guarded is refused (fail closed).
+        if not self._install_page_network_guard(page):
             self._block(url)
             route.abort()
             return
@@ -498,8 +524,50 @@ class PlaywrightBrowserSession:
         recorder.record(route.request, response)
         route.fulfill(response=response)
 
+    def _guard_navigation_before_target(self, route: Any, url: str) -> None:
+        """Decide a popup's first navigation, which no page guard can reach yet.
+
+        ``context.route`` sees a popup's first navigation, but Chromium's popup
+        target does not exist when it is routed (``context.on("page")`` has no
+        page, so no per-page ``Fetch`` session can observe the hop that would
+        follow). The hop is decided here instead: fetch the response without
+        following it, and refuse the navigation unless the response is final.
+
+        - A 3xx is refused. Its hop would be followed by a target that is not
+          guarded yet, and an allowed hop would leave the hop after it just as
+          unchecked. The refused hop's URL is recorded in ``blocked_requests``
+          when the hop itself is refused, the requested URL otherwise.
+        - A final response is fulfilled (and recorded when HAR capture is
+          active), so the popup loads exactly as it would have.
+
+        A request with no page that is not a navigation cannot be guarded at all
+        — only a service-worker request has that shape, and service workers are
+        blocked at the context — so it is refused too.
+        """
+        request = route.request
+        if not request.is_navigation_request():
+            self._block(url)
+            route.abort()
+            return
+        try:
+            response = route.fetch(max_redirects=0)
+        except Exception:  # noqa: BLE001 - a navigation that cannot be seen is refused
+            self._block(url)
+            route.abort()
+            return
+        if int(getattr(response, "status", 0) or 0) in _REDIRECT_STATUSES:
+            target = urljoin(url, _header_value(response, "location"))
+            refused = target if target and self._refusal_reason(target) is not None else url
+            self._block(refused)
+            route.abort()
+            return
+        recorder = self._har_recorder
+        if recorder is not None:
+            recorder.record(request, response)
+        route.fulfill(response=response)
+
     def _install_network_guard(self) -> None:
-        """Intercept every request at the CDP network layer (Layer 6).
+        """Intercept every request of every page at the CDP network layer (Layer 6).
 
         ``context.route`` does not see the follow-up hop of a redirect that a
         continued request followed: a 302 from an allowed host to a disallowed
@@ -508,13 +576,54 @@ class PlaywrightBrowserSession:
         own request, so this guard host-checks — and fails — every hop before it
         leaves the browser. It is the redirect guard, and a second fail-closed
         check for every other request.
-        """
-        cdp = self._context.new_cdp_session(self._page)
-        cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
-        cdp.on("Fetch.requestPaused", self._on_fetch_request_paused)
-        self._cdp = cdp
 
-    def _on_fetch_request_paused(self, params: dict[str, Any]) -> None:
+        A ``Fetch`` session intercepts one target, so the guard is installed per
+        page — the page this session starts with and every page the context opens
+        afterwards (``window.open``, a ``target="_blank"`` link) — and
+        ``_route_guard`` installs it as well, before it continues a page's first
+        request, so a page cannot issue a redirect hop in the window between its
+        creation and the ``page`` event.
+        """
+        self._context.on("page", self._on_page)
+        self._install_page_network_guard(self._page)
+
+    def _install_page_network_guard(self, page: Any) -> bool:
+        """Enable the network-layer guard on *page*; idempotent, fail-closed.
+
+        Returns ``True`` when *page* is guarded. A page already guarded needs no
+        second session; a page that cannot be attached to (already closed)
+        returns ``False``, and the caller refuses its request instead of letting
+        an unguarded page egress.
+        """
+        if page is None or self._closed:
+            return False
+        if id(page) in self._guarded_pages:
+            return True
+        try:
+            cdp = self._context.new_cdp_session(page)
+            cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+            cdp.on(
+                "Fetch.requestPaused",
+                functools.partial(self._on_fetch_request_paused, cdp),
+            )
+        except Exception:  # noqa: BLE001 - a closed page cannot be guarded
+            return False
+        self._guarded_pages[id(page)] = page
+        self._cdp_sessions.append(cdp)
+        return True
+
+    def _request_page(self, request: Any) -> Any:
+        """The page a routed request belongs to, or ``None`` when it has none.
+
+        Every page request carries a frame — a popup's included. Only a
+        service-worker request has none, and service workers are blocked at the
+        context.
+        """
+        with contextlib.suppress(Exception):
+            return getattr(getattr(request, "frame", None), "page", None)
+        return None
+
+    def _on_fetch_request_paused(self, cdp: Any, params: dict[str, Any]) -> None:
         """Fail a network-layer request whose URL the guards refuse."""
         request_id = str(params.get("requestId", ""))
         request = cast("dict[str, Any]", params.get("request") or {})
@@ -524,13 +633,13 @@ class PlaywrightBrowserSession:
         if self._refusal_reason(url) is not None:
             self._block(url)
             with contextlib.suppress(Exception):
-                self._cdp.send(
+                cdp.send(
                     "Fetch.failRequest",
                     {"requestId": request_id, "errorReason": "BlockedByClient"},
                 )
             return
         with contextlib.suppress(Exception):
-            self._cdp.send("Fetch.continueRequest", {"requestId": request_id})
+            cdp.send("Fetch.continueRequest", {"requestId": request_id})
 
     def _web_socket_guard(self, web_socket: Any) -> None:
         """Refuse a WebSocket whose URL host is outside ``allowed_hosts`` (Layer 6).
@@ -588,8 +697,17 @@ class PlaywrightBrowserSession:
             raise BrowserActionTimeoutError(msg) from exc
 
     def _shutdown(self) -> None:
-        """Tear down context, browser, and the Playwright driver — best effort."""
-        self._cdp = None
+        """Tear down the page guards, context, browser, and the Playwright driver.
+
+        Every page's CDP session is detached before the context closes, so a
+        guard never outlives the session that owns it (closing the context
+        disposes any session left behind, and the ``page`` listener with it).
+        """
+        for cdp in self._cdp_sessions:
+            with contextlib.suppress(Exception):
+                cdp.detach()
+        self._cdp_sessions = []
+        self._guarded_pages = {}
         for resource in (self._context, self._browser):
             if resource is not None:
                 with contextlib.suppress(Exception):

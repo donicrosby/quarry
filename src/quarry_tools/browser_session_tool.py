@@ -17,10 +17,11 @@ Safety wiring (ADR-017 six-layer model):
   the host from the ``url`` parameter and refuses fail-closed.
 - Layer 6 (network containment): the ``quarry-dynamic`` worker launches Chromium
   directly (`chromium.launch()`); no egress-restricted sandbox wraps it. The
-  driver host-checks every browser request, WebSocket, and redirect hop (a
-  network-layer CDP ``Fetch`` guard owns the hops `context.route` cannot see) and
-  blocks service workers, so a request outside the allowlist never reaches the
-  wire.
+  driver host-checks every browser request, WebSocket, and redirect hop — a
+  network-layer CDP ``Fetch`` guard is installed on every page the session opens,
+  so a popup's hops are owned too, and a popup's first navigation (routed before
+  its page target exists) is decided by the route guard itself — and blocks
+  service workers, so a request outside the allowlist never reaches the wire.
 
 The tool's ``run()`` method never opens a socket, launches a browser, or spawns a
 process — it returns a JSON dispatch payload only.

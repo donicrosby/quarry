@@ -105,18 +105,30 @@ was rejected where one existed.
     on the pinned headless shell, where service-worker registration happened to be inert —
     a build accident, not a guard.
 
-15. **Redirect hops are guarded at the network layer (CDP `Fetch`).** `context.route`
-    does not see the follow-up hop of a redirect that a continued request followed, so a
-    302 from an allowed host to a disallowed one egressed and was only refused afterwards
-    by the post-navigation assertion. A page-level CDP `Fetch` interception fails any hop
-    whose URL the guards refuse (zero bytes reach the host), and doubles as a second
-    fail-closed check on every other request. With HAR recording active the route guard
-    fetches with `max_redirects=0` and refuses a disallowed `Location` itself, so the
-    recording path never fetches a disallowed hop either. *Rejected:* following the chain
-    in the route handler and fulfilling the final response — the document URL then stays at
-    the original URL, breaking `current_url()` and relative resolution; and pre-validating
-    a chain then letting the browser fetch the target — a hostile server can answer the
-    second request differently (TOCTOU).
+15. **Redirect hops are guarded at the network layer (CDP `Fetch`), on every page.**
+    `context.route` does not see the follow-up hop of a redirect that a continued request
+    followed, so a 302 from an allowed host to a disallowed one egressed and was only
+    refused afterwards by the post-navigation assertion. A CDP `Fetch` interception fails
+    any hop whose URL the guards refuse (zero bytes reach the host), and doubles as a
+    second fail-closed check on every other request. A `Fetch` session intercepts one
+    target, so the guard is installed per page: the page the session opens with, every page
+    the context creates (`context.on("page")`), and — from the route guard itself, before it
+    continues a page's first request — so no page can issue a hop in the window between its
+    creation and the `page` event. A popup's *first* navigation is the exception:
+    `context.route` sees it, but Chromium's popup target does not exist yet, so no per-page
+    session can observe the hop it would follow. The route guard decides that one itself —
+    it fetches the reply with `max_redirects=0` and refuses the navigation when the reply is
+    a 3xx (its hop, and any hop after an allowed one, would be followed by a target that is
+    not guarded yet), fulfilling a final response so an ordinary popup still loads. With
+    HAR recording active the route guard fetches with `max_redirects=0` and refuses a
+    disallowed `Location` itself, so the recording path never fetches a disallowed hop
+    either. *Rejected:* a browser-level CDP session — the `Fetch` domain is per target and
+    Playwright's session cannot address an auto-attached child session, so it guards nothing
+    a page session would not; following the chain in the route handler and fulfilling the
+    final response — the document URL then stays at the original URL, breaking
+    `current_url()` and relative resolution; and pre-validating a chain then letting the
+    browser fetch the target — a hostile server can answer the second request differently
+    (TOCTOU).
 
 16. **HAR capture redacts query values and records only the consumed response header.**
     The recorder keeps host, path, and parameter names but replaces every URL

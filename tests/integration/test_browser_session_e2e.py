@@ -758,6 +758,125 @@ def test_redirect_to_disallowed_host_reaches_no_wire(
 
 
 # ---------------------------------------------------------------------------
+# Popup redirect hops: a popup is a new target, so the network-layer guard must
+# cover every page of the context — not only the first. A popup's 302 hop to a
+# disallowed host must be refused exactly like the first page's, proven at the
+# wire in the default (non-HAR) mode.
+# ---------------------------------------------------------------------------
+
+_WINDOW_OPEN_PAGE = (
+    "<!doctype html><html><body><h1>open</h1><script>\n"
+    "window.open('/redir');\n"
+    "</script></body></html>"
+)
+
+_BLANK_LINK_PAGE = (
+    "<!doctype html><html><body><h1>link</h1>\n"
+    "<a id='pop' href='/redir' target='_blank'>go</a></body></html>"
+)
+
+
+def _popup_redirect_handler(
+    wire_port: int, page_html: str
+) -> type[http.server.BaseHTTPRequestHandler]:
+    """An allowed host that serves *page_html*, and 302s ``/redir`` off-host."""
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            if self.path == "/redir":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.2:{wire_port}/steal")
+                self.end_headers()
+                return
+            data = page_html.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return _Handler
+
+
+def _settle(session_id: str, ms: int = 1200) -> None:
+    """Let popup navigation and its redirect hop finish inside the browser."""
+    settled = browser_session_impl(
+        BrowserSessionActivityInput(
+            action="execute_js",
+            session_id=session_id,
+            script=f"() => new Promise((resolve) => setTimeout(resolve, {ms}))",
+        )
+    )
+    assert "result" in settled, settled
+    time.sleep(0.3)
+
+
+def test_popup_window_open_redirect_hop_reaches_no_wire(
+    wire_listener: _WireListener, tmp_path: Path
+) -> None:
+    """A popup opened by ``window.open`` must not egress on its redirect hop."""
+    _require_browser()
+    host = "127.0.0.1"
+    server = http.server.ThreadingHTTPServer(
+        (host, 0), _popup_redirect_handler(wire_listener.port, _WINDOW_OPEN_PAGE)
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(server.server_address[1])
+        opened = browser_session_impl(_open_input(host, port, tmp_path))
+        assert opened["status"] == "ok"
+        sid = opened["session_id"]
+        _settle(sid)
+
+        assert wire_listener.received == [], (
+            f"popup (window.open) redirect hop egressed: {wire_listener.received!r}"
+        )
+        session = bs._STORE._sessions[sid]  # pyright: ignore[reportPrivateUsage]
+        blocked = session.browser.blocked_requests
+        assert any("127.0.0.2" in url for url in blocked), blocked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_popup_blank_link_click_redirect_hop_reaches_no_wire(
+    wire_listener: _WireListener, tmp_path: Path
+) -> None:
+    """A ``target="_blank"`` click must not egress on the popup's redirect hop."""
+    _require_browser()
+    host = "127.0.0.1"
+    server = http.server.ThreadingHTTPServer(
+        (host, 0), _popup_redirect_handler(wire_listener.port, _BLANK_LINK_PAGE)
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(server.server_address[1])
+        opened = browser_session_impl(_open_input(host, port, tmp_path))
+        assert opened["status"] == "ok"
+        sid = opened["session_id"]
+        clicked = browser_session_impl(
+            BrowserSessionActivityInput(action="click", session_id=sid, selector="#pop")
+        )
+        assert clicked.get("status") == "ok", clicked
+        _settle(sid)
+
+        assert wire_listener.received == [], (
+            f"popup (target=_blank click) redirect hop egressed: {wire_listener.received!r}"
+        )
+        session = bs._STORE._sessions[sid]  # pyright: ignore[reportPrivateUsage]
+        blocked = session.browser.blocked_requests
+        assert any("127.0.0.2" in url for url in blocked), blocked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ---------------------------------------------------------------------------
 # HAR residuals (F4): a query-string-only token and an unread response header
 # must not survive in stored evidence.
 # ---------------------------------------------------------------------------

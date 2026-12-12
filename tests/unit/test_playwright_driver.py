@@ -12,6 +12,7 @@ Two layers:
 from __future__ import annotations
 
 import http.server
+import json
 import shutil
 import threading
 from collections.abc import Iterator
@@ -428,11 +429,22 @@ class TestPlaywrightBrowserSession:
 # ---------------------------------------------------------------------------
 
 
+class _GuardFrame:
+    """The frame a routed request belongs to; ``page`` is the owning page."""
+
+    def __init__(self, page: Any) -> None:
+        self.page = page
+
+
 class _GuardRequest:
-    def __init__(self, url: str, method: str = "GET", navigation: bool = False) -> None:
+    def __init__(
+        self, url: str, method: str = "GET", navigation: bool = False, page: Any = None
+    ) -> None:
         self.url = url
         self.method = method
         self._navigation = navigation
+        self.frame = _GuardFrame(page) if page is not None else None
+        self.headers: dict[str, str] = {"user-agent": "test"}
 
     def is_navigation_request(self) -> bool:
         return self._navigation
@@ -479,6 +491,7 @@ class _FakeCDPSession:
     def __init__(self) -> None:
         self.sent: list[tuple[str, Any]] = []
         self.handlers: dict[str, Any] = {}
+        self.detached = False
 
     def send(self, method: str, params: Any = None) -> None:
         self.sent.append((method, params))
@@ -486,13 +499,17 @@ class _FakeCDPSession:
     def on(self, event: str, handler: Any) -> None:
         self.handlers[event] = handler
 
+    def detach(self) -> None:
+        self.detached = True
+
 
 class _FakeContext:
     def __init__(self) -> None:
         self.route_handlers: list[tuple[str, Any]] = []
         self.ws_handlers: list[tuple[str, Any]] = []
         self.new_context_kwargs: dict[str, Any] = {}
-        self.cdp = _FakeCDPSession()
+        self.cdp_sessions: list[_FakeCDPSession] = []
+        self.page_handlers: list[tuple[str, Any]] = []
         self.closed = False
 
     def route(self, pattern: str, handler: Any) -> None:
@@ -501,11 +518,21 @@ class _FakeContext:
     def route_web_socket(self, pattern: str, handler: Any) -> None:
         self.ws_handlers.append((pattern, handler))
 
+    def on(self, event: str, handler: Any) -> None:
+        self.page_handlers.append((event, handler))
+
     def new_page(self) -> Any:
         return object()
 
     def new_cdp_session(self, page: Any) -> _FakeCDPSession:  # noqa: ARG002
-        return self.cdp
+        session = _FakeCDPSession()
+        self.cdp_sessions.append(session)
+        return session
+
+    @property
+    def cdp(self) -> _FakeCDPSession:
+        """The session guarding the page the browser session opened first."""
+        return self.cdp_sessions[0]
 
     def cookies(self) -> list[Any]:
         return []
@@ -622,7 +649,7 @@ class TestGuardWiring:
     def test_route_guard_continues_an_allowed_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
         session, context = _fake_session(monkeypatch)
         guard = context.route_handlers[0][1]
-        route = _GuardRoute(_GuardRequest("http://localhost/x"))
+        route = _GuardRoute(_GuardRequest("http://localhost/x", page=object()))
         guard(route)
         assert route.continued is True
         assert route.aborted is False
@@ -664,6 +691,160 @@ class TestGuardWiring:
         )
         assert session.blocked_requests == ["http://evil.example.com/beacon"]
 
+    def test_network_guard_covers_every_page_the_context_opens(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A popup is a new target, so it gets its own Fetch session."""
+        _session, context = _fake_session(monkeypatch)
+        assert [event for event, _ in context.page_handlers] == ["page"]
+        assert len(context.cdp_sessions) == 1  # the first page is guarded at start
+        context.page_handlers[0][1](object())
+        assert len(context.cdp_sessions) == 2
+        popup_session = context.cdp_sessions[1]
+        assert ("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}) in (
+            popup_session.sent
+        )
+        assert "Fetch.requestPaused" in popup_session.handlers
+
+    def test_a_popup_hop_is_failed_on_the_popups_own_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The hop is refused on the session that observed it, and counted once."""
+        session, context = _fake_session(monkeypatch)
+        context.page_handlers[0][1](object())
+        popup_session = context.cdp_sessions[1]
+        popup_session.handlers["Fetch.requestPaused"](
+            {"requestId": "9", "request": {"url": "http://127.0.0.2/steal"}}
+        )
+        assert (
+            "Fetch.failRequest",
+            {"requestId": "9", "errorReason": "BlockedByClient"},
+        ) in popup_session.sent
+        assert session.blocked_requests == ["http://127.0.0.2/steal"]
+
+    def test_route_guard_installs_the_network_guard_before_continuing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A page routed before its ``page`` event cannot continue unguarded."""
+        _session, context = _fake_session(monkeypatch)
+        popup = object()
+        route = _GuardRoute(_GuardRequest("http://localhost/redir", page=popup))
+        context.route_handlers[0][1](route)
+        assert route.continued is True
+        assert len(context.cdp_sessions) == 2
+
+    def test_route_guard_refuses_a_request_it_cannot_guard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A page that cannot be guarded is refused rather than let through."""
+        session, context = _fake_session(monkeypatch)
+
+        def _closed_page(page: Any) -> Any:  # noqa: ARG001 - fake raising attach
+            raise RuntimeError("page closed")
+
+        monkeypatch.setattr(context, "new_cdp_session", _closed_page)
+        route = _GuardRoute(_GuardRequest("http://localhost/redir", page=object()))
+        context.route_handlers[0][1](route)
+        assert route.aborted is True
+        assert route.continued is False
+        assert session.blocked_requests == ["http://localhost/redir"]
+
+    def test_close_detaches_every_page_guard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch)
+        context.page_handlers[0][1](object())
+        session.close()
+        assert len(context.cdp_sessions) == 2
+        assert all(cdp.detached for cdp in context.cdp_sessions)
+
+
+class TestNavigationBeforeTarget:
+    """A popup's first navigation is routed before its page target exists."""
+
+    def _guard(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        url: str = "http://localhost/redir",
+        navigation: bool = True,
+        response: Any = None,
+    ) -> tuple[Any, _GuardRoute]:
+        session, context = _fake_session(monkeypatch)
+        route = _GuardRoute(_GuardRequest(url, navigation=navigation), response=response)
+        context.route_handlers[0][1](route)
+        return session, route
+
+    def test_a_hop_to_a_disallowed_host_is_refused_and_counted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session, route = self._guard(
+            monkeypatch, response=_FakeResponse(302, {"Location": "http://127.0.0.2/steal"})
+        )
+        assert route.aborted is True
+        assert route.fulfilled is False
+        assert session.blocked_requests == ["http://127.0.0.2/steal"]
+
+    def test_a_hop_to_an_allowed_host_is_refused_before_the_unguarded_target(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An allowed hop would leave the hop after it unchecked: fail closed."""
+        session, route = self._guard(
+            monkeypatch, response=_FakeResponse(302, {"Location": "/next"})
+        )
+        assert route.aborted is True
+        assert session.blocked_requests == ["http://localhost/redir"]
+
+    def test_a_final_response_is_fulfilled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, route = self._guard(
+            monkeypatch, url="http://localhost/popup", response=_FakeResponse(200, {})
+        )
+        assert route.fulfilled is True
+        assert route.aborted is False
+        assert session.blocked_requests == []
+
+    def test_har_recording_covers_a_popup_first_navigation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session, route = self._guard(
+            monkeypatch, url="http://localhost/popup", response=_FakeResponse(200, {})
+        )
+        assert route.fulfilled is True
+        assert session.stop_har() == b""
+
+        session.start_har()
+        route = _GuardRoute(
+            _GuardRequest("http://localhost/popup2", navigation=True),
+            response=_FakeResponse(200, {}),
+        )
+        session._context.route_handlers[0][1](route)
+        assert route.fulfilled is True
+        assert json.loads(session.stop_har())["log"]["entries"]
+
+    def test_a_navigation_that_cannot_be_fetched_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session, context = _fake_session(monkeypatch)
+        route = _GuardRoute(_GuardRequest("http://localhost/redir", navigation=True))
+
+        def _unfetchable(**_: Any) -> Any:
+            raise RuntimeError("network error")
+
+        monkeypatch.setattr(route, "fetch", _unfetchable)
+        context.route_handlers[0][1](route)
+        assert route.aborted is True
+        assert session.blocked_requests == ["http://localhost/redir"]
+
+    def test_a_page_less_request_that_is_not_a_navigation_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session, route = self._guard(
+            monkeypatch,
+            url="http://localhost/api",
+            navigation=False,
+            response=_FakeResponse(200, {}),
+        )
+        assert route.aborted is True
+        assert session.blocked_requests == ["http://localhost/api"]
+
 
 def _route_exclusion(value: str = "/admin/*", *, block_dynamic: bool = True) -> ScopeExclusion:
     return ScopeExclusion(
@@ -685,7 +866,7 @@ class TestScopeExclusionRouteGuard:
     def test_route_guard_allows_a_non_excluded_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
         session, context = _fake_session(monkeypatch, scope_exclusions=(_route_exclusion(),))
         guard = context.route_handlers[0][1]
-        route = _GuardRoute(_GuardRequest("http://localhost/public"))
+        route = _GuardRoute(_GuardRequest("http://localhost/public", page=object()))
         guard(route)
         assert route.continued is True
         assert session.blocked_requests == []
@@ -713,7 +894,7 @@ class TestScopeExclusionRouteGuard:
         session, context = _fake_session(
             monkeypatch, scope_exclusions=(_route_exclusion(block_dynamic=False),)
         )
-        route = _GuardRoute(_GuardRequest("http://localhost/admin/panel"))
+        route = _GuardRoute(_GuardRequest("http://localhost/admin/panel", page=object()))
         context.route_handlers[0][1](route)
         assert route.continued is True
         assert session.blocked_requests == []

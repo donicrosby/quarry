@@ -80,10 +80,11 @@ close the session's Chromium process.
 ### Requirement: open_url navigates only to allowed hosts
 
 `open_url` SHALL refuse a URL whose host is outside `allowed_hosts` before any
-browser process launches. The driver SHALL host-check every browser request —
-including each redirect hop, via a network-layer guard — and every WebSocket,
-re-asserting the final URL's host after navigation. Service workers SHALL be
-blocked. An empty `allowed_hosts` SHALL refuse every navigation and request.
+browser process launches. The driver SHALL host-check every browser request of
+every page the session opens — a popup included — and every WebSocket, with a
+network-layer guard on each page that owns each redirect hop, re-asserting the
+final URL's host after navigation. Service workers SHALL be blocked. An empty
+`allowed_hosts` SHALL refuse every navigation and request.
 
 #### Scenario: open-url-navigates-to-allowed-host
 
@@ -111,6 +112,22 @@ blocked. An empty `allowed_hosts` SHALL refuse every navigation and request.
   outside `allowed_hosts` (directly or through a chain)
 - **THEN** the network-layer guard refuses the hop before it egresses (zero bytes
   reach the disallowed host) and records it in `blocked_requests`
+
+#### Scenario: popup-redirect-hop-is-refused-before-egress
+
+- **WHEN** a page opens a popup (`window.open`, or the agent's `click` on a
+  `target="_blank"` link) at an allowed URL whose 3xx `Location` host is outside
+  `allowed_hosts`
+- **THEN** the popup's hop is refused before it egresses (zero bytes reach the
+  disallowed host) and its URL is recorded in `blocked_requests`
+
+#### Scenario: popup-navigation-no-guard-can-follow-is-refused
+
+- **WHEN** a popup's first navigation answers with a 3xx while the popup's own page
+  target does not exist yet, so no per-page network-layer guard can observe the
+  hop it would follow
+- **THEN** the navigation is refused and recorded in `blocked_requests`, even when
+  the hop's host is in `allowed_hosts`
 
 #### Scenario: websocket-to-a-disallowed-host-is-never-bridged
 
