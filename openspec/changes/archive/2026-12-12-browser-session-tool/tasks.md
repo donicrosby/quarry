@@ -111,13 +111,13 @@
 
 ## 6. Review
 
-- [ ] Independent review of the spec passes
-- [ ] Independent security review passes
-- [ ] Independent review of the build against the spec passes
+- [x] Independent review of the spec passes
+- [x] Independent security review passes
+- [x] Independent review of the build against the spec passes
 
 ## 7. Archive
 
-- [ ] Archive through the CLI (`validate browser-session-tool --strict`, then
+- [x] Archive through the CLI (`validate browser-session-tool --strict`, then
   `archive browser-session-tool --yes`)
 
 ## 8. Security review fixes
