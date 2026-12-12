@@ -112,6 +112,27 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 - **Raw evidence dies with the worktree.** Logs, scan databases and benchmark output under ignored paths are deleted with it; copy whatever a record cites to the task's evidence directory before completing.
 - `quarry.toml` is machine-local and gitignored — never commit it.
 
+## Spec store (OpenSpec)
+
+Every change lands through the in-repo store under `openspec/`, and the CLI is pinned:
+`npx -y @fission-ai/openspec@2.2.0`. The gate is `bash scripts/openspec-validate.sh`
+(it must print `openspec: OK`; CI runs it on every push, and the pre-commit hook runs
+it on commits that touch `openspec/`).
+
+- **Tick as you land.** The commit that lands a task ticks its box in that change's
+  `tasks.md`.
+- **A review of code requires that the boxes are ticked for work that is actually
+  done.** Reviewers check `tasks.md` against the diff both ways — done work left
+  unticked, or a ticked box whose work is not in the tree — and a mismatch is a required
+  change, never a nit.
+- **Close through the CLI.** `validate <id> --strict`, then `archive <id> --yes`.
+  `openspec/specs/` is CLI-written only: never hand-edit it, never hand-move a change
+  directory. A delta that creates a new capability starts with
+  `# <capability> Specification` and a `## Purpose` section, or the archive writes a
+  placeholder that fails `--strict`.
+- **Read a validate run by its `✗` lines and `Totals:` line.** A `⚠` detail line can
+  print after a different item's status line.
+
 ## Key Schemas
 
 - `src/quarry/schemas.py` — `Scan`, `CandidateFinding`, `FinalFinding`, `EvidencePathElement`, `DeploymentIntent`, `ReVerificationOutcome`, `VerdictDefaults`, `GitDiff`, `ChangedFile`, `ImpactedCodeRegion`, `DiffLabel`, `ScanStatus`, `ArchitectureDoc`, `Subsystem`, `TrustBoundary`, `BuildCommand`, `AgentStep`, `AgentLoopResult`, `ScopeExclusion`, `SubsystemAssignment`, `ChecklistConstraint`/`ChecklistOutcome`/`ChecklistItem` (adversarial checklist verdict), `KBRootIndex`/`KBComponentEntity`/`KBVulnClassNote`/`KBDependencyGraph`/`KBContextProvenance` (knowledge base), `ProductionFileStatus`/`ProductionFileAccounting` (coverage file accounting), etc.
