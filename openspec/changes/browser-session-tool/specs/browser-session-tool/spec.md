@@ -283,7 +283,9 @@ A `capture_har` flag on `open_url` SHALL enable opt-in HAR recording (default of
 via a route-guard-fed in-memory recorder capturing request/response metadata only —
 never response bodies. On `stop_har` or session eviction the HAR SHALL be scrubbed
 and stored as an `ArtifactRef(kind=har)`. Credential-header values SHALL be replaced
-at capture; cookie and localStorage values SHALL be scrubbed through the run
+at capture; URL query-string values SHALL be replaced at capture (parameter names
+survive); only the response headers the recorder consumes SHALL be recorded; cookie,
+`localStorage`, and `sessionStorage` values SHALL be scrubbed through the run
 `Scrubber`.
 
 #### Scenario: har-capture-produces-scrubbed-artifact
@@ -318,9 +320,21 @@ at capture; cookie and localStorage values SHALL be scrubbed through the run
 
 - **WHEN** a login flow stashes a token in `localStorage` after `open_url` and that
   token is echoed into recorded traffic (e.g. a URL parameter)
-- **THEN** every cookie and `localStorage` value from `storage_state()` is registered
-  in the scrubber at `open_url` and again at HAR finalization, and the stored HAR does
-  not contain the token
+- **THEN** every cookie, `localStorage`, and `sessionStorage` value is registered
+  in the scrubber at `open_url`, immediately before every agent-visible scrubbed
+  return, and again at HAR finalization, and the stored HAR does not contain the token
+
+#### Scenario: har-query-values-are-redacted
+
+- **WHEN** recorded traffic carries a credential in a URL query-string value
+- **THEN** the stored HAR carries the parameter *name* with the placeholder
+  `[REDACTED_VALUE]`, never the value
+
+#### Scenario: har-records-only-consumed-response-headers
+
+- **WHEN** a recorded response carries headers beyond the content type the recorder
+  consumes (e.g. `Set-Cookie`, `X-Session-Id`)
+- **THEN** those response headers and their values are absent from the stored HAR
 
 #### Scenario: har-redaction-stamp-matches-stored-bytes
 

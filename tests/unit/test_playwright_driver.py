@@ -274,6 +274,46 @@ class TestCustomCredentialHeaderRedaction:
         assert "REDACTED_CREDENTIAL" in blob
 
 
+class TestHarQueryAndResponseHeaderRedaction:
+    """Query-string values and unread response headers must not reach the HAR."""
+
+    def test_query_values_are_redacted_and_names_survive(self) -> None:
+        from quarry_activities.playwright_driver import HarRecorder
+
+        secret = "QUERY-ONLY-OTP-f2708192a3"
+        recorder = HarRecorder()
+        recorder.record(
+            _FakeRequest("GET", f"http://localhost/dashboard?token={secret}&page=2", {}), None
+        )
+        blob = recorder.to_json_bytes().decode("utf-8")
+        assert secret not in blob, "query-string value leaked into the stored HAR"
+        assert "localhost/dashboard" in blob
+        assert "token" in blob
+        assert "page" in blob
+
+    def test_url_without_a_query_is_unchanged(self) -> None:
+        from quarry_activities.playwright_driver import HarRecorder
+
+        recorder = HarRecorder()
+        recorder.record(_FakeRequest("GET", "http://localhost/dashboard", {}), None)
+        blob = recorder.to_json_bytes().decode("utf-8")
+        assert "http://localhost/dashboard" in blob
+
+    def test_response_headers_beyond_content_type_are_not_recorded(self) -> None:
+        from quarry_activities.playwright_driver import HarRecorder
+
+        secret = "RESP-HDR-SECRET-038192a4b5"
+        recorder = HarRecorder()
+        recorder.record(
+            _FakeRequest("GET", "http://localhost/x", {}),
+            _FakeResponse(200, {"X-Session-Id": secret, "Content-Type": "text/html"}),
+        )
+        blob = recorder.to_json_bytes().decode("utf-8")
+        assert secret not in blob, "an unread response header leaked into the stored HAR"
+        assert "X-Session-Id" not in blob
+        assert "text/html" in blob
+
+
 # ---------------------------------------------------------------------------
 # Browser-dependent: real Chromium driver (spec Requirement 2 + 5)
 # ---------------------------------------------------------------------------

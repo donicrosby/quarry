@@ -136,7 +136,7 @@
   disallowed host is refused before egress, and correct the Layer-6 sandbox claim in
   `docs/browser-session-tool.md` and the tool docstring. Proof:
   `tests/integration/test_browser_session_e2e.py::test_redirect_to_disallowed_host_reaches_no_wire`
-- [ ] Redact HAR URL query-string values (keeping host, path, and parameter names) and
+- [x] Redact HAR URL query-string values (keeping host, path, and parameter names) and
   record only the response headers the recorder consumes. Proof:
   `tests/unit/test_playwright_driver.py::TestHarQueryAndResponseHeaderRedaction`,
   `tests/integration/test_browser_session_e2e.py::test_har_redacts_query_values_and_unread_response_headers`

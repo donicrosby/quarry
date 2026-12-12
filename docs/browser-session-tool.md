@@ -67,12 +67,14 @@ Three layers keep session credentials out of agent-visible output and stored
 evidence:
 
 1. **Capture boundary (unconditional):** `HarRecorder` replaces the *value* of
-   every request/response header whose (lowercased) name is in the credential
+   every request header whose (lowercased) name is in the credential
    denylist — `cookie`, `set-cookie`, `authorization`, `proxy-authorization`,
    `x-api-key`, `api-key`, `x-auth-token`, `x-session-token`, `x-access-token`,
    `x-csrf-token`, `x-xsrf-token` — with `[REDACTED_CREDENTIAL]` at record
-   time. Header *names* survive (route discovery needs them); response bodies
-   are never recorded at all.
+   time, and replaces every URL query-string *value* with `[REDACTED_VALUE]`
+   (parameter names survive). Response headers are not recorded at all except
+   `content-type` (the one the recorder consumes), and response bodies are never
+   recorded.
 2. **Per-run scrubber denylist:** every cookie value, every `localStorage` value,
    and every `sessionStorage` value (read on the session's driver thread, because
    `storage_state()` does not capture it) is registered as a secret, so it is

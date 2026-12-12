@@ -118,6 +118,15 @@ was rejected where one existed.
     a chain then letting the browser fetch the target — a hostile server can answer the
     second request differently (TOCTOU).
 
+16. **HAR capture redacts query values and records only the consumed response header.**
+    The recorder keeps host, path, and parameter names but replaces every URL
+    query-string value with `[REDACTED_VALUE]` (a `?token=`/`?otp=` link is opaque
+    credential material), and stores only `content-type` from the response — the one
+    header it reads. Response headers are otherwise dropped rather than denylisted: a
+    `Set-Cookie` or a private session header never has to be enumerated to stay out of
+    stored evidence. *Residual:* a private *request* header name outside the denylist is
+    still not redacted at capture.
+
 ## Compatibility
 
 A scan that never calls the tool behaves exactly as today: the tool is opt-in, no scan

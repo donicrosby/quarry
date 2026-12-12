@@ -47,7 +47,7 @@ import contextlib
 import importlib
 import json
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from quarry.schemas import ArtifactKind, ArtifactRef, RedactionStatus
 from quarry_activities.sandbox import ToolSecurityError
@@ -168,8 +168,28 @@ _CREDENTIAL_HEADERS: frozenset[str] = frozenset(
 #: Placeholder written in place of every credential-header value.
 _CREDENTIAL_PLACEHOLDER = "[REDACTED_CREDENTIAL]"
 
+#: Placeholder written in place of every URL query-string value.
+_QUERY_VALUE_PLACEHOLDER = "[REDACTED_VALUE]"
+
 #: HTTP statuses that carry a ``Location`` the browser may follow.
 _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+
+
+def _redact_url(url: str) -> str:
+    """Replace every URL query-string *value* with a placeholder.
+
+    A query value is opaque credential material as often as a header value is (a
+    ``?token=``/``?otp=`` sign-in link, a signed-URL parameter), and route
+    discovery needs the host, path, and parameter *names*, never the values.
+    """
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    pairs: list[str] = []
+    for pair in parts.query.split("&"):
+        name, separator, _value = pair.partition("=")
+        pairs.append(f"{name}{separator}{_QUERY_VALUE_PLACEHOLDER}" if separator else pair)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "&".join(pairs), parts.fragment))
 
 
 def _header_value(message: Any, name: str) -> str:
@@ -209,9 +229,13 @@ class HarRecorder:
     content type. Response bodies are deliberately never captured: they are
     attacker-controlled, potentially huge, and unnecessary for route discovery,
     which is what the browser tool exists to support. Credential-bearing header
-    values (see ``_CREDENTIAL_HEADERS``) are replaced at record time, so a live
-    session token cannot reach stored evidence even before the ``Scrubber``
-    pass runs.
+    values (see ``_CREDENTIAL_HEADERS``) are replaced at record time and URL
+    query-string values are replaced with ``[REDACTED_VALUE]`` (the parameter
+    names survive), so a live session token cannot reach stored evidence even
+    before the ``Scrubber`` pass runs. Response headers are not recorded at all
+    except ``content-type``, the one header the recorder consumes — a response
+    can carry credentials (``Set-Cookie``) that no denylist should have to
+    enumerate.
     """
 
     def __init__(self) -> None:
@@ -221,16 +245,18 @@ class HarRecorder:
         """Append one HAR entry for *request* (and *response* when available)."""
         request_entry: dict[str, Any] = {
             "method": str(request.method),
-            "url": str(request.url),
+            "url": _redact_url(str(request.url)),
             "headers": _record_headers(request.headers),
         }
         entry: dict[str, Any] = {"request": request_entry}
         if response is not None:
-            response_headers = cast("dict[str, Any]", response.headers or {})
+            content_type = _header_value(response, "content-type")
             entry["response"] = {
                 "status": int(getattr(response, "status", 0) or 0),
-                "headers": _record_headers(response_headers),
-                "content": {"mimeType": str(response_headers.get("content-type", ""))},
+                "headers": (
+                    [{"name": "content-type", "value": content_type}] if content_type else []
+                ),
+                "content": {"mimeType": content_type},
             }
         self.entries.append(entry)
 

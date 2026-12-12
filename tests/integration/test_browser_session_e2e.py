@@ -755,3 +755,79 @@ def test_redirect_to_disallowed_host_reaches_no_wire(
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# HAR residuals (F4): a query-string-only token and an unread response header
+# must not survive in stored evidence.
+# ---------------------------------------------------------------------------
+
+_QUERY_SECRET = "E2E-QUERY-ONLY-TOKEN-7a8b9c0d1e"
+_RESP_HDR_SECRET = "E2E-RESP-HDR-SECRET-2b3c4d5e6f"
+
+
+def _har_residual_handler() -> type[http.server.BaseHTTPRequestHandler]:
+    page = (
+        "<!doctype html><html><body><h1>resid</h1><script>\n"
+        f"fetch('/api?token={_QUERY_SECRET}').catch(() => {{}});\n"
+        "</script></body></html>"
+    )
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            if self.path.startswith("/api"):
+                data = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("X-Session-Id", _RESP_HDR_SECRET)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            data = page.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return _Handler
+
+
+def test_har_redacts_query_values_and_unread_response_headers(tmp_path: Path) -> None:
+    """A stored HAR must not carry a query value or an unread response header."""
+    _require_browser()
+    host = "127.0.0.1"
+    server = http.server.ThreadingHTTPServer((host, 0), _har_residual_handler())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(server.server_address[1])
+        opened = browser_session_impl(
+            _open_input(host, port, tmp_path, url=f"http://{host}:{port}/resid", capture_har=True)
+        )
+        assert opened["status"] == "ok"
+        sid = opened["session_id"]
+        settled = browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=sid,
+                script="() => new Promise((resolve) => setTimeout(resolve, 600))",
+            )
+        )
+        assert "result" in settled, settled
+        har = browser_session_impl(BrowserSessionActivityInput(action="stop_har", session_id=sid))
+        artifact = har["artifact"]
+        assert artifact is not None
+        stored_text = Path(artifact["uri"].removeprefix("file://")).read_text()
+        assert _QUERY_SECRET not in stored_text, "query-string value leaked into the stored HAR"
+        assert _RESP_HDR_SECRET not in stored_text, "unread response header leaked into the HAR"
+        assert "X-Session-Id" not in stored_text
+        # Route discovery keeps the parameter *name*, only the value goes.
+        assert "token" in stored_text
+    finally:
+        server.shutdown()
+        server.server_close()
