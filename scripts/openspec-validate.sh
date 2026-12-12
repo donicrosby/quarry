@@ -10,7 +10,7 @@
 # Copy to scripts/openspec-validate.sh, keep the executable bit, pin the version.
 set -u
 
-VERSION="${OPENSPEC_VERSION:-2.2.0}"
+VERSION="${OPENSPEC_VERSION:-2.3.0}"
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$root" || exit 1
 

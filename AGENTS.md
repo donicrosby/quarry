@@ -115,7 +115,7 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 ## Spec store (OpenSpec)
 
 Every change lands through the in-repo store under `openspec/`, and the CLI is pinned:
-`npx -y @fission-ai/openspec@2.2.0`. The gate is `bash scripts/openspec-validate.sh`
+`npx -y @fission-ai/openspec@2.3.0`. The gate is `bash scripts/openspec-validate.sh`
 (it must print `openspec: OK`; CI runs it on every push, and the pre-commit hook runs
 it on commits that touch `openspec/`).
 
