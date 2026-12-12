@@ -36,4 +36,4 @@
 
 ## 7. Landing
 - [x] 7.1 Conventional commit, push, CI green — reconciled: 55d9c2f feat(supply-chain) on origin/main, landed via PR #82 (merge bf21e55)
-- [ ] 7.2 `openspec archive dependency-manifest-scanner --yes` — pending: performed by the close-out landing
+- [x] 7.2 `openspec archive dependency-manifest-scanner --yes` — pending: performed by the close-out landing — archived through the CLI in this landing
