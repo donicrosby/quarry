@@ -3,11 +3,11 @@
 ### Requirement: Zero-candidate class floor
 
 After the coverage loop stops for any reason but budget, the workflow SHALL read
-`class_coverage_state` and force one bounded class-scoped hunt pass for every
-requested class with zero candidates that no mechanism already handled. Each
-such class SHALL get a `class_coverage_floor` event and, if still at zero, a
-class-level row in the ledger's `skipped_items`. The forced pass SHALL run at
-most `forced_class_hunt_max_rounds` rounds (default 1).
+`class_coverage_state` and run one bounded forced round: mint a forced task for
+each zero-candidate class with no re-hunt, and drive any minted-but-unhunted
+re-hunt task itself. Each zero-candidate class SHALL get a `class_coverage_floor`
+event and, if still at zero, a class-level row in `skipped_items`. The forced
+round SHALL run at most `forced_class_hunt_max_rounds` rounds (default 1).
 
 #### Scenario: Zero-candidate class gets one forced pass after the loop
 
@@ -38,17 +38,41 @@ most `forced_class_hunt_max_rounds` rounds (default 1).
 
 #### Scenario: Budget stop — no forced pass, honest row
 
-- **WHEN** the loop stops on budget with class C at zero candidates
+- **WHEN** the loop stops on budget with class C at zero candidates, no re-hunt
+  task for C, C not excluded by a `vuln_class` scope exclusion, and C's
+  class-wide cell not `terminal_uncovered`
 - **THEN** no forced task is minted, the class-level row's reason is
   `forced_hunt_skipped_budget`, and the event's outcome is
   `forced_hunt_skipped_budget`
 
 #### Scenario: Re-hunted class is not forced again
 
-- **WHEN** a re-hunt task for class C exists and C is still at zero candidates
-  at loop end
-- **THEN** the floor mints no forced task for C and the class-level row's
-  reason is `class_rehunt_exhausted`
+- **WHEN** a re-hunt task for class C was hunted and C is still at zero
+  candidates at loop end
+- **THEN** the floor mints no forced task for C and the class-level row's reason
+  is `class_rehunt_exhausted`
+
+#### Scenario: Minted-but-unhunted re-hunt is driven by the forced round
+
+- **WHEN** the loop stops on finding plateau or round cap with a re-hunt task
+  for class C minted but never hunted, and C still at zero candidates
+- **THEN** the forced round hunts that re-hunt task itself (same deterministic
+  id, `source="gapfill"`), no forced task is minted for C, and if C is still at
+  zero after the round the class-level row's reason is `class_rehunt_exhausted`
+
+#### Scenario: Budget stop leaves a minted re-hunt unhunted, honestly
+
+- **WHEN** the loop stops on budget with a re-hunt task for class C minted but
+  never hunted, and C at zero candidates
+- **THEN** no forced round runs, the class-level row's reason is
+  `class_rehunt_unhunted`, and the event's outcome is `class_rehunt_unhunted`
+
+#### Scenario: Never-hunted task row does not claim a hunt
+
+- **WHEN** a persisted task was never hunted before the loop ended and its class
+  has no candidate
+- **THEN** its per-task skipped row's reason names that the task was not hunted,
+  not "no finding from hunt agent"
 
 #### Scenario: Round cap does not swallow the floor
 
@@ -87,5 +111,6 @@ most `forced_class_hunt_max_rounds` rounds (default 1).
 - **WHEN** a scan resumes after forced tasks were persisted but before the
   forced round completed
 - **THEN** the persisted forced tasks reload, the floor mints no duplicate task
-  for the same class (same deterministic id), and the forced round's workflow
-  history replays deterministically
+  for the same class (same deterministic id), a driven minted-but-unhunted
+  re-hunt reloads with its own id and is not re-emitted, and the forced round's
+  workflow history replays deterministically

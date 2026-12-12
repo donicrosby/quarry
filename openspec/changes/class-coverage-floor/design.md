@@ -27,8 +27,9 @@ REPORT (`src/quarry_workflows/run_scan.py`). Exercised against the tree:
 
 **Goals:**
 - Every requested class with zero candidates at loop end gets one forced hunt
-  pass — unless the scan is over budget, the class was already handled, or the
-  class is excluded / its class-wide cell terminal.
+  pass (a minted-but-unhunted re-hunt is driven by that pass) — unless the scan
+  is over budget, the class's re-hunt already ran, or the class is excluded /
+  its class-wide cell terminal.
 - A class the forced pass cannot cover (or that budget skipped) appears in the
   report in its own words; "Full coverage" can never print while a requested
   class went unhunted.
@@ -62,9 +63,11 @@ After the loop stops for any reason **but budget** — including the case where
 the loop body never ran (no tasks; `loop_stop_reason_final` stays None), which
 is exactly the never-hunted-class case. On a budget stop the floor does not
 force: no extra model spend after the cap is exhausted. The decision and
-accounting still run in record-only mode on a budget stop — every zero class
-gets its `class_coverage_floor` event (outcome `forced_hunt_skipped_budget`)
-and its class-level row instead of a forced pass.
+accounting still run in record-only mode on a budget stop — every zero class no
+earlier decision skips gets its `class_coverage_floor` event (outcome
+`forced_hunt_skipped_budget`) and its class-level row instead of a forced pass.
+Intrinsic reasons win over budget: an excluded, re-hunted, or terminal class
+keeps its own reason even on a budget stop (the decision order below).
 
 Decision per requested class at zero candidates (pure helper
 `forced_class_hunt_gaps`, beside the shared computation in `coverage_loop.py`):
@@ -72,14 +75,68 @@ Decision per requested class at zero candidates (pure helper
 1. excluded by a `vuln_class` scope exclusion → skip (the fan-out guard would
    drop the task); reason `excluded_by_scope`;
 2. a re-hunt task for the class exists (the re-hunt's deterministic id in
-   `all_agent_tasks`) → skip — the class already got its one mechanism-granted
-   extra pass; reason `class_rehunt_exhausted`;
+   `all_agent_tasks`):
+   - hunted (its round ran) → skip — the class already got its one
+     mechanism-granted extra pass; reason `class_rehunt_exhausted`;
+   - minted but never hunted → on a non-budget stop the forced round drives
+     that re-hunt task itself (see "The minted-but-unhunted re-hunt"); on a
+     budget stop → skip, reason `class_rehunt_unhunted`;
 3. the class-wide cell `(".", C)` is `terminal_uncovered` in the final ledger →
    skip (see "Terminal cells"); reason `terminal_uncovered`;
 4. otherwise → force: mint one task, persist it, hunt it in the forced round.
 
 The decision reads persisted state (`all_agent_tasks` reloads from the DB on
 resume), so it is resume-stable.
+
+## The minted-but-unhunted re-hunt
+
+A re-hunt minted at the gapfill edge of the loop's final round is persisted
+(`save_agent_task`, `round_index = N+1`) but never hunted when the loop stops at
+round cap, finding plateau, or budget before round N+1 runs. The pass was
+granted, not run. Reporting it as `class_rehunt_exhausted` would claim a hunt
+that never happened, so the floor distinguishes the two states.
+
+**Hunted vs minted-but-unhunted.** Task `status` is not the signal — a minted
+task stays `status="pending"` and the hunt does not rewrite the task row. A
+re-hunt was hunted when the round it is stamped for executed: its `cell_key` is
+among the hunted cells (`hunted_cells`), or on resume its `round_index` precedes
+the resume cursor (that round completed in a prior run). It is minted-but-
+unhunted when the loop stopped before that round ran — exactly a task the
+round-scoped resume path (`round_index >= start_round`) would re-queue. The
+distinction is resume-stable and unit-tested.
+
+**Choice (c): the forced round drives the pending re-hunt.** On a non-budget
+stop the forced round hunts the minted-but-unhunted re-hunt task itself — same
+deterministic id, `source="gapfill"`, `scope="."` — instead of minting a forced
+task for the class. The class thereby receives the one pass the mechanism
+granted it; no new task is minted, so the once-per-class-per-scan bound and the
+total task cost are unchanged. Its candidates take the forced round's normal
+dedup and validation. If the class is still at zero after the round, the reason
+is `class_rehunt_exhausted` — now honest, because the pass ran. A failed driven
+re-hunt retries within `forced_class_hunt_max_rounds` like a failed forced hunt
+(same id, never a new task).
+
+**Budget stop.** No forced round runs, so the pending re-hunt stays unhunted.
+The class-level reason is the distinct token `class_rehunt_unhunted`: the pass
+was minted but the scan stopped before it ran. This is the only state that token
+names; at every non-budget stop the forced round drives the pending re-hunt, so
+no minted-but-unhunted re-hunt survives the floor.
+
+**Per-task row.** `skipped_task_records` must not label a never-hunted task
+"no finding from hunt agent" (that claims the hunt ran). `record_coverage`
+threads the set of hunted task ids — derived from the rounds that executed,
+resume-stable — into `skipped_task_records`; a task whose class has no candidate
+and that was never hunted gets a reason naming that it was not hunted. Hunted
+tasks keep the existing reasons ("no finding from hunt agent" / "candidate not
+promoted"). The new keyword defaults to the current behavior for direct callers.
+
+**Rejected alternatives.** (a) One dual-meaning `class_rehunt_exhausted` covering
+both hunted and minted-unhunted: the rendered token still reads as "the pass ran
+and was exhausted", and the per-task row would still claim a hunt — the report
+would lie in the exact state this finding names. (b) A distinct token but no
+driving: honest, yet the class ends the scan never examined even though budget
+remained — it forfeits the coverage guarantee this lane exists to provide. (c)
+delivers the granted pass at no extra task cost and keeps every row honest.
 
 ## The forced round
 
@@ -95,10 +152,12 @@ resume), so it is resume-stable.
 - Tasks are stamped `round_index = <forced round index>` (last loop round + 1,
   or 0 when the loop never ran) and persisted via `save_agent_task` BEFORE the
   forced round hunts them — the ADR-D3 persist-before-hunt rule.
-- The forced round runs through the existing `_run_round`: hunt →
-  AGENTIC_VALIDATE → DEDUP → (PROVE) → TRACER. Its candidates take the normal
-  path with no priority boost. No gapfill edge and no feedback edge run after
-  the forced round; the loop does not restart.
+- The forced round's queue is the forced tasks plus any minted-but-unhunted
+  re-hunt task the decision drives; a driven re-hunt keeps its gapfill id and
+  `source="gapfill"` and is not re-minted. The round runs through the existing
+  `_run_round`: hunt → AGENTIC_VALIDATE → DEDUP → (PROVE) → TRACER. Its
+  candidates take the normal path with no priority boost. No gapfill edge and no
+  feedback edge run after the forced round; the loop does not restart.
 - Knob `forced_class_hunt_max_rounds` (RunScanInput; `ScanDefaultsConfig` in
   `src/quarry/panel_config.py`, default 1, resolved by the API layer in
   `src/quarry_server/routers/scans.py` like `max_coverage_rounds`). With the
@@ -148,21 +207,31 @@ no gapfill task is minted here. This keeps the tier mechanism's economics (no
 spinning on discounted-only cells) while the bounded once-per-scan backstop
 still covers classes the loop never reached.
 
+A minted-but-unhunted re-hunt's class-wide cell reads `terminal_uncovered` only
+as an artifact of the pending task's existence (`compute_cell_coverage` marks a
+cell gapfill-hunted by task existence, not by a completed hunt). Driving that
+re-hunt completes the granted pass — it is the cell's first actual hunt, not a
+further gapfill re-hunt — so it does not override the tier mechanism. The
+decision reaches such a class at step 2 (re-hunt exists) before step 3
+(terminal), so the artifact never blocks the drive.
+
 ## Honest accounting (the surface)
 
 - **Event**: `class_coverage_floor`, appended workflow-side per requested class
   at zero candidates when the floor decision runs. Payload: `vuln_class`,
-  `task_id` (empty when none minted), `outcome` ∈ {`covered`,
-  `forced_hunt_exhausted`, `forced_hunt_skipped_budget`, `class_rehunt_exhausted`,
-  `excluded_by_scope`, `terminal_uncovered`}, `candidates_after`,
-  `forced_rounds`. Happy path (no zero classes): no events.
+  `task_id` (the forced or driven re-hunt task's id; empty when none),
+  `outcome` ∈ {`covered`, `forced_hunt_exhausted`, `forced_hunt_skipped_budget`,
+  `class_rehunt_exhausted`, `class_rehunt_unhunted`, `excluded_by_scope`,
+  `terminal_uncovered`}, `candidates_after`, `forced_rounds`. Happy path (no
+  zero classes): no events.
 - **Persisted field**: the ledger's `skipped_items` — one class-level
   `CoverageGap` row per requested class still at zero candidates after the
   decision, with `vuln_class` set and `reason` the outcome token (same vocabulary
   as the event; `covered` classes get no row). Rows are computed by a pure
   helper `class_coverage_skipped_records` and appended to the per-task rows in
   `record_coverage` (`src/quarry_workflows/coverage_stage.py`), which receives
-  the loop stop reason and the needs-proof retentions it needs. The forced task
+  the loop stop reason, the needs-proof retentions, and the hunted-task-id set
+  the per-task rows need to label never-hunted tasks honestly. The forced task
   row itself (source, deterministic id) is the other persisted record.
 - **Report line**: the existing `### Skipped coverage` table renders each row
   (Class column = the class value, Reason column = the token, Recommended next
@@ -175,10 +244,13 @@ still covers classes the loop never reached.
   skipped.` branch cannot fire. The guarantee is structural (per-class
   accounting), not incidental (per-task rows).
 
-Reason decision order for a zero class: `excluded_by_scope` →
-`class_rehunt_exhausted` → `forced_hunt_skipped_budget` → `terminal_uncovered` →
-(after the forced round) `forced_hunt_exhausted` or `covered`. Every zero class
-lands in exactly one.
+Reason decision order for a zero class: `excluded_by_scope` → the re-hunt branch
+(`class_rehunt_exhausted` if the re-hunt ran, `class_rehunt_unhunted` if it was
+minted but the stop was budget) → `terminal_uncovered` →
+`forced_hunt_skipped_budget` (a budget stop with no earlier reason) → (after a
+non-budget forced round) `forced_hunt_exhausted` or `covered`; a driven re-hunt
+that still yields zero lands in `class_rehunt_exhausted`. Intrinsic reasons win
+over budget. Every zero class lands in exactly one.
 
 ## Relation to the existing requirements
 
@@ -199,8 +271,12 @@ Forced ids are deterministic; `created_at` comes from `workflow.now()`; tasks
 are persisted before the forced round hunts them. On resume, persisted forced
 tasks reload (`_load_agent_tasks`); the once-per-scan id guard prevents a second
 forcing; pending forced tasks (`round_index >= start_round`) re-enter the hunt
-queue through the existing round-scoped resume path. A history containing the
-forced round replays deterministically (the
+queue through the existing round-scoped resume path. A driven minted-but-unhunted
+re-hunt is already persisted with `round_index = N+1` (the forced round's index),
+so it re-enters the same path with its own id and is not re-emitted; the
+hunted-vs-minted distinction reads the resume cursor, so a re-hunt hunted in a
+prior run is never driven again. A history containing the forced round replays
+deterministically (the
 `test_multi_round_history_replays_deterministically` Replayer pattern).
 
 ## Structural constraint

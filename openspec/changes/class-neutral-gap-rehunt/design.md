@@ -187,11 +187,14 @@ decides its fate (its design records the same respect for terminal cells).
   investigations. Class gaps are directly actionable and cheaper to scope than
   free-form exploration, so they lead the pass.
 - Worst case: **one re-hunt task per requested class per scan** — at most 21
-  tasks for the full `VulnerabilityClass` enum (21 members, verified), hunted
-  inside existing loop rounds. No extra rounds; the round cap and yield bar are
-  untouched. Together with the floor (which never forces a class this mechanism
-  handled), the two changes add at most one extra hunt task per requested class
-  per scan in total.
+  tasks for the full `VulnerabilityClass` enum (21 members, verified). A re-hunt
+  is hunted in the round after emission; one minted at the final round's edge is
+  hunted by `class-coverage-floor`'s forced round if the loop stops before that
+  round runs (or recorded `class_rehunt_unhunted` on a budget stop) — see that
+  change's design. The re-hunt itself adds no rounds; the round cap and yield bar
+  are untouched. Together with the floor (which never mints a forced task for a
+  class this mechanism re-hunted), the two changes add at most one extra hunt task
+  per requested class per scan in total.
 
 ## Surface
 
