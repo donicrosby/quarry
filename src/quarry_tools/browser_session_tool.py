@@ -16,8 +16,11 @@ Safety wiring (ADR-017 six-layer model):
 - Layer 5.5 (allowed-hosts guard): ``ToolRunner._check_allowed_hosts`` extracts
   the host from the ``url`` parameter and refuses fail-closed.
 - Layer 6 (network containment): the ``quarry-dynamic`` worker launches Chromium
-  inside the egress-restricted sandbox; the driver additionally host-checks every
-  browser request (redirects, beacons, subresources).
+  directly (`chromium.launch()`); no egress-restricted sandbox wraps it. The
+  driver host-checks every browser request, WebSocket, and redirect hop (a
+  network-layer CDP ``Fetch`` guard owns the hops `context.route` cannot see) and
+  blocks service workers, so a request outside the allowlist never reaches the
+  wire.
 
 The tool's ``run()`` method never opens a socket, launches a browser, or spawns a
 process — it returns a JSON dispatch payload only.

@@ -20,7 +20,7 @@ queue using the browser-capable `quarry-dynamic` worker image.
 | 4 — scope exclusion | `browser_session ∈ ToolRunner._DYNAMIC_TOOLS`; an excluded target is refused before dispatch. |
 | 5 — role gate | `roles` above. |
 | 5.5 — allowed hosts | `ToolRunner._check_allowed_hosts` extracts the host from `url`, fail-closed (empty allowlist blocks all calls). |
-| 6 — network containment | Chromium is launched directly by the worker (`chromium.launch()`); no egress-restricted sandbox wraps it — the request guards below **are** the network guard. `PlaywrightBrowserSession` host-checks **every** browser request via `context.route` (redirects, JS navigation, subresources, fetch/XHR beacons), host-checks WebSockets via `context.route_web_socket` (a non-allowlisted socket is never bridged to the network), blocks service workers (`service_workers="block"`), disables non-proxied WebRTC at launch, and re-asserts the final URL host after navigation. |
+| 6 — network containment | Chromium is launched directly by the worker (`chromium.launch()`); no egress-restricted sandbox wraps it — the request guards below **are** the network guard. `PlaywrightBrowserSession` host-checks **every** browser request via `context.route` (JS navigation, subresources, fetch/XHR beacons), host-checks WebSockets via `context.route_web_socket` (a non-allowlisted socket is never bridged to the network), blocks service workers (`service_workers="block"`), disables non-proxied WebRTC at launch, owns **redirect hops** with a network-layer CDP `Fetch` guard (`context.route` does not see a continued request's follow-up hop), and re-asserts the final URL host after navigation. |
 
 ## Input schema
 
@@ -73,13 +73,13 @@ evidence:
    `x-csrf-token`, `x-xsrf-token` — with `[REDACTED_CREDENTIAL]` at record
    time. Header *names* survive (route discovery needs them); response bodies
    are never recorded at all.
-2. **Per-run scrubber denylist:** every cookie value **and** every
-   `localStorage` value from the session's `storage_state()` is registered as
-   a secret, so it is redacted from `get_dom`/`execute_js` return values and
-   from stored HAR bytes (URL parameters echoing a token included). Values
-   minted mid-session (a login flow's `Set-Cookie`, a token stashed in
-   `localStorage` after `open_url`) are re-registered when the HAR is
-   finalized.
+2. **Per-run scrubber denylist:** every cookie value, every `localStorage` value,
+   and every `sessionStorage` value (read on the session's driver thread, because
+   `storage_state()` does not capture it) is registered as a secret, so it is
+   redacted from `get_dom`/`execute_js`/`screenshot` output and from stored HAR
+   bytes (URL parameters echoing a token included). Registration runs at
+   `open_url`, immediately before every agent-visible scrubbed return, and at HAR
+   finalization, so values minted mid-session are covered.
 3. **Stamp integrity:** an artifact's `redaction_status=REDACTED` means the
    storage-boundary scrub pass actually removed something from the stored
    bytes; `NOT_REQUIRED` means nothing needed removing there. Capture-boundary
@@ -89,9 +89,9 @@ evidence:
 **Residuals (known, documented):** a service using a *private* credential
 header name outside the denylist above is not redacted at the capture
 boundary — its only protection is the scrubber denylist and built-in secret
-patterns. `sessionStorage` values are not captured by Playwright's
-`storage_state()` and therefore cannot be registered (or leaked through this
-path).
+patterns. Query-string values are redacted at capture (host, path, and
+parameter names survive for route discovery). WebRTC is disabled at launch
+(`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`), not routed.
 
 ## Outputs
 

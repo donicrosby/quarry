@@ -585,7 +585,7 @@ class _WireListener:
         while not self._stop.is_set():
             try:
                 conn, _ = self._sock.accept()
-            except (socket.timeout, OSError):
+            except (TimeoutError, OSError):
                 continue
             conn.settimeout(1.0)
             with contextlib.suppress(OSError):
@@ -637,9 +637,7 @@ def _ws_attempt_handler(wire_port: int) -> type[http.server.BaseHTTPRequestHandl
     return _Handler
 
 
-def test_disallowed_websocket_reaches_no_wire(
-    wire_listener: _WireListener, tmp_path: Path
-) -> None:
+def test_disallowed_websocket_reaches_no_wire(wire_listener: _WireListener, tmp_path: Path) -> None:
     """A page's WebSocket to a disallowed host must put zero bytes on the wire."""
     _require_browser()
     host = "127.0.0.1"
@@ -662,6 +660,94 @@ def test_disallowed_websocket_reaches_no_wire(
         time.sleep(0.3)
         assert wire_listener.received == [], (
             f"WebSocket to a disallowed host egressed: {wire_listener.received!r}"
+        )
+        session = bs._STORE._sessions[sid]  # pyright: ignore[reportPrivateUsage]
+        blocked = session.browser.blocked_requests
+        assert any("127.0.0.2" in url for url in blocked), blocked
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Redirect hops (F3): context.route does not see the follow-up hop of a continued
+# 302, so the network-layer guard must stop a hop to a disallowed host before it
+# egresses — proven at the wire.
+# ---------------------------------------------------------------------------
+
+
+def _redirect_handler(wire_port: int) -> type[http.server.BaseHTTPRequestHandler]:
+    """An allowed host that redirects to the disallowed loopback alias."""
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            if self.path == "/redir":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.2:{wire_port}/steal")
+                self.end_headers()
+                return
+            if self.path == "/chain":
+                self.send_response(302)
+                self.send_header("Location", "/redir")
+                self.end_headers()
+                return
+            data = b"<!doctype html><html><body><h1>start</h1></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return _Handler
+
+
+def test_redirect_to_disallowed_host_reaches_no_wire(
+    wire_listener: _WireListener, tmp_path: Path
+) -> None:
+    """A 302 to a disallowed host must be refused before the hop egresses."""
+    _require_browser()
+    host = "127.0.0.1"
+    server = http.server.ThreadingHTTPServer((host, 0), _redirect_handler(wire_listener.port))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = int(server.server_address[1])
+        # Direct open_url that redirects to a disallowed host is refused, and the
+        # hop never reaches the wire.
+        refused = browser_session_impl(
+            _open_input(host, port, tmp_path, url=f"http://{host}:{port}/redir")
+        )
+        assert refused.get("error") == "open_url_failed", refused
+        assert wire_listener.received == [], (
+            f"redirect hop to a disallowed host egressed: {wire_listener.received!r}"
+        )
+
+        # In-session JS navigation through a redirect chain to a disallowed host
+        # is aborted at the hop and counted.
+        opened = browser_session_impl(_open_input(host, port, tmp_path))
+        assert opened["status"] == "ok"
+        sid = opened["session_id"]
+        browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=sid,
+                script=f"location.href = 'http://{host}:{port}/chain'",
+            )
+        )
+        settled = browser_session_impl(
+            BrowserSessionActivityInput(
+                action="execute_js",
+                session_id=sid,
+                script="() => new Promise((resolve) => setTimeout(resolve, 600))",
+            )
+        )
+        assert "result" in settled, settled
+        time.sleep(0.3)
+        assert wire_listener.received == [], (
+            f"redirect chain hop egressed: {wire_listener.received!r}"
         )
         session = bs._STORE._sessions[sid]  # pyright: ignore[reportPrivateUsage]
         blocked = session.browser.blocked_requests

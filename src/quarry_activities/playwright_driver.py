@@ -21,6 +21,10 @@ Security posture (defense-in-depth, never the primary gate):
   (:meth:`PlaywrightBrowserSession._web_socket_guard`), since ``context.route``
   does not intercept them, and service workers are blocked at the context so
   their fetches cannot bypass routing.
+- A network-layer guard (:meth:`PlaywrightBrowserSession._install_network_guard`,
+  Chromium's CDP ``Fetch`` domain) host-checks every request Chromium issues —
+  including each redirect hop of a continued request, which ``context.route``
+  does not see — and fails a disallowed one before it egresses.
 - Every page operation carries a per-action timeout
   (:class:`BrowserActionTimeoutError` on expiry) and ``close`` is idempotent so it
   is safe from a ``finally`` block during sandbox-deadline handling.
@@ -43,7 +47,7 @@ import contextlib
 import importlib
 import json
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from quarry.schemas import ArtifactKind, ArtifactRef, RedactionStatus
 from quarry_activities.sandbox import ToolSecurityError
@@ -164,6 +168,19 @@ _CREDENTIAL_HEADERS: frozenset[str] = frozenset(
 #: Placeholder written in place of every credential-header value.
 _CREDENTIAL_PLACEHOLDER = "[REDACTED_CREDENTIAL]"
 
+#: HTTP statuses that carry a ``Location`` the browser may follow.
+_REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+
+
+def _header_value(message: Any, name: str) -> str:
+    """Return header *name* (case-insensitive) from a request/response object."""
+    headers = cast("dict[str, Any]", getattr(message, "headers", None) or {})
+    wanted = name.lower()
+    for header_name, value in headers.items():
+        if str(header_name).lower() == wanted:
+            return str(value)
+    return ""
+
 
 def _record_headers(header_map: Any) -> list[dict[str, str]]:
     """Serialize headers for the HAR, redacting credential-bearing values.
@@ -258,6 +275,7 @@ class PlaywrightBrowserSession:
         self._context: Any = None
         self._page: Any = None
         self._har_recorder: HarRecorder | None = None
+        self._cdp: Any = None
         # URLs refused by the request-level host guard (Layer 6 defense-in-depth:
         # redirects, JS beacons, and subresource loads all pass through routing).
         # Surfaced to the activity so a caller can see the guard actually fired.
@@ -280,6 +298,7 @@ class PlaywrightBrowserSession:
             # A routed socket is never bridged to the network unless the handler
             # calls ``connect_to_server``, so a refused socket is inert.
             self._context.route_web_socket("**/*", self._web_socket_guard)
+            self._install_network_guard()
         except Exception as exc:  # noqa: BLE001 - any launch failure is actionable
             self._shutdown()
             msg = (
@@ -299,8 +318,9 @@ class PlaywrightBrowserSession:
         _validate_host(resolved, self._allowed_hosts)
         self._page_op(self._page.goto, resolved)
         # Post-navigation assertion: a redirect chain can land on a host that was
-        # never in the allowed set. The route guard aborts such requests, but the
-        # document itself may already have been fetched; assert the final URL too.
+        # never in the allowed set. The route guard aborts the first hop and the
+        # network-layer guard fails each redirect hop before egress; this asserts
+        # the final URL's host as a backstop.
         _validate_host(str(self._page.url), self._allowed_hosts)
 
     def fill(self, selector: str, value: str) -> None:
@@ -421,7 +441,10 @@ class PlaywrightBrowserSession:
         Covers everything ``_validate_host`` cannot see — redirects, JS-driven
         navigation, subresource loads, and ``fetch``/XHR exfiltration beacons.
         When HAR recording is active, allowed requests are recorded (metadata
-        only) via ``route.fetch`` and replayed with ``route.fulfill``.
+        only) via ``route.fetch`` and replayed with ``route.fulfill``; the fetch
+        does not follow redirects, so a 3xx to a disallowed host is refused here
+        instead of being fetched by the driver. The browser's own follow-up hop
+        is checked by the network-layer guard (``_on_fetch_request_paused``).
         """
         url = str(route.request.url)
         if self._refusal_reason(url) is not None:
@@ -433,12 +456,52 @@ class PlaywrightBrowserSession:
             route.continue_()
             return
         try:
-            response = route.fetch()
+            response = route.fetch(max_redirects=0)
         except Exception:  # noqa: BLE001 - recording must never break navigation
             route.continue_()
             return
+        if int(getattr(response, "status", 0) or 0) in _REDIRECT_STATUSES:
+            target = urljoin(url, _header_value(response, "location"))
+            if target and self._refusal_reason(target) is not None:
+                self._block(target)
+                route.abort()
+                return
         recorder.record(route.request, response)
         route.fulfill(response=response)
+
+    def _install_network_guard(self) -> None:
+        """Intercept every request at the CDP network layer (Layer 6).
+
+        ``context.route`` does not see the follow-up hop of a redirect that a
+        continued request followed: a 302 from an allowed host to a disallowed
+        one egressed and was only refused afterwards by the post-navigation
+        assertion. Chromium's ``Fetch`` domain reports each redirect hop as its
+        own request, so this guard host-checks — and fails — every hop before it
+        leaves the browser. It is the redirect guard, and a second fail-closed
+        check for every other request.
+        """
+        cdp = self._context.new_cdp_session(self._page)
+        cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+        cdp.on("Fetch.requestPaused", self._on_fetch_request_paused)
+        self._cdp = cdp
+
+    def _on_fetch_request_paused(self, params: dict[str, Any]) -> None:
+        """Fail a network-layer request whose URL the guards refuse."""
+        request_id = str(params.get("requestId", ""))
+        request = cast("dict[str, Any]", params.get("request") or {})
+        url = str(request.get("url", ""))
+        if not request_id or not url:
+            return
+        if self._refusal_reason(url) is not None:
+            self._block(url)
+            with contextlib.suppress(Exception):
+                self._cdp.send(
+                    "Fetch.failRequest",
+                    {"requestId": request_id, "errorReason": "BlockedByClient"},
+                )
+            return
+        with contextlib.suppress(Exception):
+            self._cdp.send("Fetch.continueRequest", {"requestId": request_id})
 
     def _web_socket_guard(self, web_socket: Any) -> None:
         """Refuse a WebSocket whose URL host is outside ``allowed_hosts`` (Layer 6).
@@ -489,6 +552,7 @@ class PlaywrightBrowserSession:
 
     def _shutdown(self) -> None:
         """Tear down context, browser, and the Playwright driver — best effort."""
+        self._cdp = None
         for resource in (self._context, self._browser):
             if resource is not None:
                 with contextlib.suppress(Exception):

@@ -132,7 +132,7 @@
   (`context.route_web_socket`), count them in `blocked_requests`, and set
   `service_workers="block"` on the context. Proof:
   `tests/integration/test_browser_session_e2e.py::test_disallowed_websocket_reaches_no_wire`
-- [ ] Check redirect hops at the network layer (a CDP `Fetch` guard) so a 302 to a
+- [x] Check redirect hops at the network layer (a CDP `Fetch` guard) so a 302 to a
   disallowed host is refused before egress, and correct the Layer-6 sandbox claim in
   `docs/browser-session-tool.md` and the tool docstring. Proof:
   `tests/integration/test_browser_session_e2e.py::test_redirect_to_disallowed_host_reaches_no_wire`

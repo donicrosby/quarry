@@ -81,11 +81,13 @@ close the session's Chromium process.
 
 `open_url` SHALL refuse a URL whose host is outside `allowed_hosts` before any
 browser process launches. The driver SHALL host-check every browser request
-(redirects, JS navigation, subresources, fetch/XHR beacons) and re-assert the final
-URL's host after navigation. WebSocket connections SHALL be host-checked the same
-way — a WebSocket to a host outside `allowed_hosts` SHALL never be bridged to the
-network — and service workers SHALL be blocked so their fetches cannot bypass the
-guards. An empty `allowed_hosts` SHALL refuse every navigation and request.
+(redirects, JS navigation, subresources, fetch/XHR beacons) — including each
+redirect hop of a continued request, which the request-level route guard cannot see,
+via a network-layer guard — and re-assert the final URL's host after navigation.
+WebSocket connections SHALL be host-checked the same way — a WebSocket to a host
+outside `allowed_hosts` SHALL never be bridged to the network — and service workers
+SHALL be blocked so their fetches cannot bypass the guards. An empty `allowed_hosts`
+SHALL refuse every navigation and request.
 
 #### Scenario: open-url-navigates-to-allowed-host
 
@@ -102,10 +104,17 @@ guards. An empty `allowed_hosts` SHALL refuse every navigation and request.
 
 #### Scenario: request-guard-aborts-out-of-allowlist-requests
 
-- **WHEN** a loaded page issues a request (redirect, subresource, or fetch/XHR
-  beacon) to a host outside `allowed_hosts`
+- **WHEN** a loaded page issues a request (subresource, or fetch/XHR beacon) to a
+  host outside `allowed_hosts`
 - **THEN** the `context.route` guard aborts the request before egress and records it
   in `blocked_requests`
+
+#### Scenario: redirect-hop-to-a-disallowed-host-is-refused-before-egress
+
+- **WHEN** an allowed host answers a navigation with a 3xx whose `Location` host is
+  outside `allowed_hosts` (directly or through a chain)
+- **THEN** the network-layer guard refuses the hop before it egresses (zero bytes
+  reach the disallowed host) and records it in `blocked_requests`
 
 #### Scenario: websocket-to-a-disallowed-host-is-never-bridged
 

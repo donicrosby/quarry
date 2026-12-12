@@ -587,3 +587,39 @@ class TestGuardWiring:
         assert route.continued is True
         assert route.aborted is False
         assert session.blocked_requests == []
+
+    def test_network_guard_enables_fetch_interception(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _session, context = _fake_session(monkeypatch)
+        methods = [method for method, _ in context.cdp.sent]
+        assert "Fetch.enable" in methods
+        assert "Fetch.requestPaused" in context.cdp.handlers
+
+    def test_network_guard_fails_a_disallowed_hop(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session, context = _fake_session(monkeypatch)
+        handler = context.cdp.handlers["Fetch.requestPaused"]
+        handler({"requestId": "1", "request": {"url": "http://127.0.0.2/steal"}})
+        assert ("Fetch.failRequest", {"requestId": "1", "errorReason": "BlockedByClient"}) in (
+            context.cdp.sent
+        )
+        assert "http://127.0.0.2/steal" in session.blocked_requests
+
+    def test_network_guard_continues_an_allowed_request(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session, context = _fake_session(monkeypatch)
+        handler = context.cdp.handlers["Fetch.requestPaused"]
+        handler({"requestId": "2", "request": {"url": "http://localhost/x"}})
+        assert ("Fetch.continueRequest", {"requestId": "2"}) in context.cdp.sent
+        assert session.blocked_requests == []
+
+    def test_blocked_requests_counts_a_url_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The route guard and the network guard both see a refused request."""
+        session, context = _fake_session(monkeypatch)
+        route = _GuardRoute(_GuardRequest("http://evil.example.com/beacon"))
+        context.route_handlers[0][1](route)
+        context.cdp.handlers["Fetch.requestPaused"](
+            {"requestId": "1", "request": {"url": "http://evil.example.com/beacon"}}
+        )
+        assert session.blocked_requests == ["http://evil.example.com/beacon"]

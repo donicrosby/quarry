@@ -105,6 +105,19 @@ was rejected where one existed.
     on the pinned headless shell, where service-worker registration happened to be inert —
     a build accident, not a guard.
 
+15. **Redirect hops are guarded at the network layer (CDP `Fetch`).** `context.route`
+    does not see the follow-up hop of a redirect that a continued request followed, so a
+    302 from an allowed host to a disallowed one egressed and was only refused afterwards
+    by the post-navigation assertion. A page-level CDP `Fetch` interception fails any hop
+    whose URL the guards refuse (zero bytes reach the host), and doubles as a second
+    fail-closed check on every other request. With HAR recording active the route guard
+    fetches with `max_redirects=0` and refuses a disallowed `Location` itself, so the
+    recording path never fetches a disallowed hop either. *Rejected:* following the chain
+    in the route handler and fulfilling the final response — the document URL then stays at
+    the original URL, breaking `current_url()` and relative resolution; and pre-validating
+    a chain then letting the browser fetch the target — a hostile server can answer the
+    second request differently (TOCTOU).
+
 ## Compatibility
 
 A scan that never calls the tool behaves exactly as today: the tool is opt-in, no scan
