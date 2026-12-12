@@ -226,6 +226,9 @@ class ArtifactKind(StrEnum):
     AGENT_LOG = "agent_log"
     # Multi-persona authorization matrix: endpoint × persona status/hash grid.
     AUTHZ_MATRIX = "authz_matrix"
+    # Browser-session capture: scrubbed HTTP Archive (HAR) data.
+    # session traffic — opt-in, metadata-only headers/URLs, never raw bytes to the agent.
+    HAR = "har"
 
 
 class RedactionStatus(StrEnum):

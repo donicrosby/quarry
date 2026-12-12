@@ -15,37 +15,37 @@
 
 ## 2. Build: agent-callable tool, session activity, and HAR capture
 
-- [ ] Add `ArtifactKind.HAR` (value `har`) to `src/quarry/schemas.py`. Proof:
+- [x] Add `ArtifactKind.HAR` (value `har`) to `src/quarry/schemas.py`. Proof:
   `tests/unit/test_browser_session_activity.py::TestArtifactKindHar::test_har_is_a_valid_enum_member`
-- [ ] Extend the `BrowserSession` protocol in `browser_login.py` with `get_dom`,
+- [x] Extend the `BrowserSession` protocol in `browser_login.py` with `get_dom`,
   `get_cookies`, `execute_js`, `start_har`, `stop_har`. Proof: `PlaywrightBrowserSession`
   implements them (`tests/unit/test_playwright_driver.py::TestPlaywrightBrowserSession`)
-- [ ] Create the dispatch-only `browser_session` tool (`browser_session_tool.py`) and
+- [x] Create the dispatch-only `browser_session` tool (`browser_session_tool.py`) and
   register it in `BUILTIN_REGISTRY` (`builtins.py`). Proof:
   `tests/unit/test_browser_session_tool.py::TestBrowserSessionRegistration`,
   `TestBrowserSessionDispatchPayload::test_run_performs_zero_io`
-- [ ] Wire `ToolRunner` (`runner.py`): `browser_session` in `_DYNAMIC_TOOLS`,
+- [x] Wire `ToolRunner` (`runner.py`): `browser_session` in `_DYNAMIC_TOOLS`,
   `_check_allowed_hosts` reads the host from `url`, scope-exclusion path derived from `url`
   (`_request_path`). Proof: `TestBrowserSessionRoleGate`, `TestBrowserSessionAllowedHostsGuard`,
   `TestBrowserSessionScopeExclusionGuard`
-- [ ] Add `BrowserSessionActivityInput` (`inputs.py`) and `browser_session_impl` /
+- [x] Add `BrowserSessionActivityInput` (`inputs.py`) and `browser_session_impl` /
   `browser_session_activity` (`browser_session.py`): session lifecycle, TTL, per-action
   dispatch, `execute_js` containment, HAR start/stop. Proof:
   `tests/unit/test_browser_session_activity.py::TestOpenUrl`, `TestSessionActions`,
   `TestExecuteJsContainment`, `TestSessionLifetime`
-- [ ] Implement the driver surfaces (`playwright_driver.py`): `get_dom`, metadata-only
+- [x] Implement the driver surfaces (`playwright_driver.py`): `get_dom`, metadata-only
   `get_cookies` (`_COOKIE_METADATA_FIELDS`), `execute_js`, `start_har`/`stop_har`,
   `HarRecorder`, `scrub_har`/`store_har`, the `context.route` request-level host guard
   (`_route_guard`, `blocked_requests`) and the post-navigation URL assertion. Proof:
   `tests/integration/test_browser_session_e2e.py::test_request_guard_blocks_exfil_beacon`
-- [ ] Store scrubbed HAR via `LocalArtifactStore.put_bytes` as `ArtifactKind.HAR`;
+- [x] Store scrubbed HAR via `LocalArtifactStore.put_bytes` as `ArtifactKind.HAR`;
   `get_cookies` strips `value`; `storage_state` is not agent-callable; register
   `storage_state` secrets in the scrubber. Proof: `TestHarCapture`,
   `TestSessionActions::test_get_cookies_returns_metadata_without_values`
-- [ ] Integration: full SPA cycle producing a scrubbed HAR; disallowed host refused before
+- [x] Integration: full SPA cycle producing a scrubbed HAR; disallowed host refused before
   launch. Proof: `tests/integration/test_browser_session_e2e.py::test_full_spa_cycle_and_har`,
   `test_disallowed_host_refused_before_launch`
-- [ ] Write the reference doc `docs/browser-session-tool.md`; update the touched registry
+- [x] Write the reference doc `docs/browser-session-tool.md`; update the touched registry
   and role unit tests (`test_builtin_tools.py`, `test_dynamic_validate_tool_access.py`)
 
 ## 3. Build: real-Chromium session repairs and capture-boundary redaction

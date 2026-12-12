@@ -193,6 +193,7 @@ class _SearchCode:
 
 
 from quarry_tools.binary_analysis import BINARY_ANALYSIS_TOOLS  # noqa: E402
+from quarry_tools.browser_session_tool import BROWSER_SESSION_TOOL  # noqa: E402
 from quarry_tools.http_tool import HTTP_REQUEST_TOOL  # noqa: E402
 from quarry_tools.sandbox_tool import RUN_IN_SANDBOX_TOOL  # noqa: E402
 
@@ -206,4 +207,5 @@ BUILTIN_REGISTRY: ToolRegistry = {
     # Static binary inspection (slice-3 C6): file_type, extract_strings,
     # checksec, linked_libraries, suid_sgid_detect, symlink_analysis.
     **BINARY_ANALYSIS_TOOLS,
+    "browser_session": BROWSER_SESSION_TOOL,  # type: ignore[dict-item]
 }
