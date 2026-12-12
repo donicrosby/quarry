@@ -29,7 +29,11 @@ from quarry.schemas import (
     RedactionStatus,
     TargetEndpoint,
 )
-from quarry_activities.credentials import CredentialCache, resolve_credentials
+from quarry_activities.credentials import (
+    AuthCredentialMissingError,
+    CredentialCache,
+    resolve_credentials,
+)
 from quarry_activities.inputs import HttpRequestActivityInput
 from quarry_activities.session_analysis import analyze_session_tokens
 from quarry_artifacts.http_utils import (
@@ -224,24 +228,42 @@ async def http_request_activity(inp: HttpRequestActivityInput) -> HttpResponseCa
     # secret value is registered here before the request is sent (ADR-018 §4.4).
     run_scrubber = Scrubber()
 
-    # Resolve and inject credentials if an auth_profile is named on the spec.
+    # Resolve a named profile before egress; never send it without a credential.
     headers: dict[str, str] = dict(spec.headers)
     cache: CredentialCache | None = None
-    if spec.auth_profile and inp.auth_profile_set_json:
-        auth_set = AuthProfileSet.model_validate_json(inp.auth_profile_set_json)
-        profile = auth_set.get(spec.auth_profile)
-        if profile is not None:
-            cache = CredentialCache(inp.scan_id)
-            cred = resolve_credentials(
-                profile,
-                cache,
-                run_scrubber,
-                allowed_hosts=inp.allowed_hosts,
-                target_host=endpoint.host,
-                target_port=endpoint.port,
+    auth_credential_injected = False
+    if spec.auth_profile is not None:
+        if not inp.auth_profile_set_json:
+            msg = f"Auth profile '{spec.auth_profile}' has no configured profile set."
+            raise AuthCredentialMissingError(msg)
+        try:
+            auth_set = AuthProfileSet.model_validate_json(inp.auth_profile_set_json)
+        except ValueError as exc:
+            msg = (
+                f"Auth profile '{spec.auth_profile}' cannot be resolved "
+                "from the configured profile set."
             )
-            if cred is not None:
-                headers[cred.header_name] = cred.header_value
+            raise AuthCredentialMissingError(msg) from exc
+        profile = auth_set.get(spec.auth_profile)
+        if profile is None:
+            msg = (
+                f"Auth profile '{spec.auth_profile}' is not present in the configured profile set."
+            )
+            raise AuthCredentialMissingError(msg)
+        cache = CredentialCache(inp.scan_id)
+        cred = resolve_credentials(
+            profile,
+            cache,
+            run_scrubber,
+            allowed_hosts=inp.allowed_hosts,
+            target_host=endpoint.host,
+            target_port=endpoint.port,
+        )
+        if cred is None:
+            msg = f"Auth profile '{spec.auth_profile}' did not produce a credential."
+            raise AuthCredentialMissingError(msg)
+        headers[cred.header_name] = cred.header_value
+        auth_credential_injected = True
 
     # Per-request cookie injection.  Values are registered with the run scrubber
     # BEFORE egress so they are redacted from response bodies and prompt context
@@ -304,6 +326,7 @@ async def http_request_activity(inp: HttpRequestActivityInput) -> HttpResponseCa
         redaction_status=redaction_status,
         request_artifact_ref=req_artifact.id,
         body_artifact_key=response_artifact_key(response),
+        auth_credential_injected=auth_credential_injected,
         artifact_refs=[req_artifact, resp_artifact],
     )
 
@@ -311,7 +334,7 @@ async def http_request_activity(inp: HttpRequestActivityInput) -> HttpResponseCa
     # task 7.1).  Runs synchronously, in-activity, only for auth-bearing requests.
     # It reads the raw httpx.Response (multi-value Set-Cookie via get_list, before
     # the dict collapse above) and the freshly-built capture (body_artifact_ref).
-    if spec.auth_profile is not None:
+    if capture.auth_credential_injected:
         capture.session_token_analysis = analyze_session_tokens(
             response,
             capture,

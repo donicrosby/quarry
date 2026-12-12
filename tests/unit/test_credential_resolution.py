@@ -218,6 +218,37 @@ class TestResolveLoginFlow:
         assert cred is not None
         assert cred.header_value == "Bearer jwt_tok_xyz"
 
+    def test_empty_extracted_token_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("QUARRY_SECRET_EMPTY_TOKEN_PASS", "password")
+        profile = AuthProfile(
+            name="empty-token",
+            kind=AuthProfileKind.LOGIN_FLOW,
+            login=LoginStep(
+                path="/login",
+                field_template={"password": "${secret:QUARRY_SECRET_EMPTY_TOKEN_PASS}"},
+                extract=CredentialExtract(from_json="$.token", inject_as="bearer"),
+            ),
+        )
+        login_response = MagicMock()
+        login_response.text = '{"token": ""}'
+
+        with patch("quarry_activities.credentials.httpx") as mock_httpx:
+            client = MagicMock()
+            mock_httpx.Client.return_value.__enter__ = MagicMock(return_value=client)
+            mock_httpx.Client.return_value.__exit__ = MagicMock(return_value=False)
+            client.post.return_value = login_response
+            credential = resolve_credentials(
+                profile,
+                CredentialCache(scan_id="empty-token"),
+                Scrubber(),
+                allowed_hosts=("localhost",),
+                target_host="localhost",
+                target_port=9000,
+            )
+
+        client.post.assert_called_once()
+        assert credential is None
+
     def test_login_flow_extracted_token_is_scrubber_registered(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

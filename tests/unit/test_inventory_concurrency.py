@@ -39,6 +39,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from temporalio import activity
 from temporalio.client import Client
+from temporalio.exceptions import ApplicationError
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from quarry.config import QuarrySettings
@@ -63,16 +64,21 @@ _peak: dict[str, int] = {}
 _turn_calls: dict[str, int] = {}
 _classes_in_turn: set[str] = set()
 _pair_overlap: dict[tuple[str, str], int] = {}
+_credential_refusal_mode = False
+_credential_refusal_prior_steps: list[dict[str, Any]] = []
+_http_request_calls = 0
 # When set, every exploit-turn blocks until all parties arrive (forces overlap);
 # otherwise each turn sleeps _turn_hold_s.
 _gate: dict[str, threading.Barrier | None] = {"barrier": None}
 _turn_hold_s = 0.2
+
 
 _PROBE_PATH_START = 42
 _PROBE_PATH_END = 43
 
 
 def _reset_state(barrier_parties: int | None, hold_s: float) -> None:
+    global _credential_refusal_mode, _credential_refusal_prior_steps, _http_request_calls
     global _turn_hold_s
     with _lock:
         _in_flight.clear()
@@ -80,6 +86,9 @@ def _reset_state(barrier_parties: int | None, hold_s: float) -> None:
         _turn_calls.clear()
         _classes_in_turn.clear()
         _pair_overlap.clear()
+        _credential_refusal_mode = False
+        _credential_refusal_prior_steps = []
+        _http_request_calls = 0
     _turn_hold_s = hold_s
     _gate["barrier"] = threading.Barrier(barrier_parties) if barrier_parties else None
 
@@ -144,6 +153,18 @@ def counting_exploit_turn(
             time.sleep(_turn_hold_s)
         with _lock:
             _turn_calls[vuln_class] = _turn_calls.get(vuln_class, 0) + 1
+        if _credential_refusal_mode:
+            if prior_steps:
+                _credential_refusal_prior_steps.extend(prior_steps)
+                return {"done": True}
+            return {
+                "intent": "probe",
+                "proposed_http_spec": {
+                    "method": "GET",
+                    "path": "/private",
+                    "auth_profile": "named-profile",
+                },
+            }
         return {
             "intent": "probe",
             "proposed_http_spec": {
@@ -162,6 +183,7 @@ def counting_exploit_turn(
 @activity.defn(name="http-request")
 async def counting_http_request(inp: Any) -> dict[str, Any]:
     """Single-attempt capture stub: always 200 with a Set-Cookie header."""
+    global _http_request_calls
     spec: dict[str, Any] = {}
     if isinstance(inp, dict):
         raw = cast("str | None", inp.get("spec_json")) or "{}"
@@ -173,6 +195,9 @@ async def counting_http_request(inp: Any) -> dict[str, Any]:
     token = str(spec.get("path", "/probe")).lstrip("/") or "probe"
     _bump("http-request")
     try:
+        _http_request_calls += 1
+        if _credential_refusal_mode:
+            raise ApplicationError("no credential", type="AuthCredentialMissingError")
         await asyncio.sleep(0.05)
         return {
             "status_code": 200,
@@ -241,8 +266,11 @@ async def _run_inventory_scan(
     scan_id: str,
     barrier_parties: int | None,
     hold_s: float,
+    credential_refusal_mode: bool = False,
 ) -> object:
+    global _credential_refusal_mode
     _reset_state(barrier_parties=barrier_parties, hold_s=hold_s)
+    _credential_refusal_mode = credential_refusal_mode
     task_queue = f"quarry-inv-{scan_id}"
     activity_executor = ThreadPoolExecutor(max_workers=8)
 
@@ -298,6 +326,12 @@ async def _run_inventory_scan(
                     target_url="http://127.0.0.1:9",
                     live_exploit_enabled=True,
                     allowed_hosts=("127.0.0.1",),
+                    auth_profiles_json=(
+                        '{"profiles":[{"name":"named-profile","kind":"bearer",'
+                        '"secret_ref":{"env":"QUARRY_TEST_TOKEN"}}]}'
+                        if credential_refusal_mode
+                        else None
+                    ),
                     authorization_json=authorization.model_dump_json(),
                     dynamic_validate_max_concurrent=knob,
                     max_coverage_rounds=0,
@@ -386,6 +420,36 @@ async def test_inventory_respects_cap_of_one_no_overlap(
     events = repository.load_events(scan_id)
     proven = [e for e in events if e.event_type == "live_exploit.proven"]
     assert {e.payload.get("vuln_class") for e in proven} == {c.value for c in classes}
+
+
+async def test_activity_credential_refusal_is_recorded_and_chain_continues(
+    temporal_client: Client,
+    tmp_path: Path,
+) -> None:
+    classes = [VulnerabilityClass.IDOR]
+    scan_id = "inv-auth-refusal"
+    db_path = tmp_path / f"{scan_id}.db"
+
+    await _run_inventory_scan(
+        temporal_client,
+        db_path,
+        classes=classes,
+        knob=1,
+        scan_id=scan_id,
+        barrier_parties=None,
+        hold_s=0,
+        credential_refusal_mode=True,
+    )
+
+    assert _http_request_calls == 1
+    assert len(_credential_refusal_prior_steps) == 1
+    refusal_step = _credential_refusal_prior_steps[0]
+    assert refusal_step["dispatched"] is False
+    assert refusal_step["confirmed"] is False
+    assert "named auth profile" in refusal_step["notes"]
+    repository = QuarryRepository(db_path)
+    events = repository.load_events(scan_id)
+    assert all(event.event_type != "live_exploit.failed" for event in events)
 
 
 # ── 3. No duplicate registration per fingerprint under overlap ────────────────

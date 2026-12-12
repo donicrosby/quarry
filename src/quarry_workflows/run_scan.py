@@ -2046,7 +2046,23 @@ class RunScanWorkflow:
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
                 capture = HttpResponseCapture.model_validate(capture_raw)
-            except Exception:
+            except Exception as exc:
+                cause = exc.__cause__
+                if getattr(cause, "type", None) == "AuthCredentialMissingError":
+                    steps.append(
+                        ExploitStep(
+                            order=len(steps),
+                            intent=intent,
+                            request_spec=spec,
+                            dispatched=False,
+                            confirmed=False,
+                            notes=(
+                                f"refused: named auth profile '{spec.auth_profile}' "
+                                "yielded no credential"
+                            ),
+                        )
+                    )
+                    continue
                 # A failed dispatch ends this class's chain; other classes continue.
                 break
 
