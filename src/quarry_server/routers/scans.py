@@ -36,6 +36,12 @@ from quarry_activities.reporting import render_markdown_report_activity
 from quarry_activities.seed import resolve_seed as _resolve_scan_seed
 from quarry_persistence import QuarryRepository, ScanSummary
 from quarry_server.schemas import DiffScanRequest, ScanResponse, StartScanRequest
+from quarry_workflows.ids import (
+    resume_workflow_id,
+    scan_workflow_id,
+    test_workflow_id,
+    without_resume_suffix,
+)
 from quarry_workflows.run_scan import RunScanInput
 
 router = APIRouter(prefix="/scans", tags=["scans"])
@@ -53,6 +59,11 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
     temporal_client = cast(Client, request.app.state.temporal_client)
     settings = _settings_from_request(request)
     scan_id = str(uuid4())
+    workflow_id = (
+        test_workflow_id(scan_id, body.benchmark_label)
+        if body.benchmark
+        else scan_workflow_id(scan_id)
+    )
 
     # Resolve the panel outside the workflow (sandboxed code cannot do I/O).
     # load_quarry_config reads quarry.toml from cwd or ~/.config/quarry/quarry.toml.
@@ -179,7 +190,7 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
                 else quarry_config.scan_defaults.plugins_active
             ),
         ),
-        id=scan_id,
+        id=workflow_id,
         task_queue=settings.task_queue,
     )
     return ScanResponse(scan_id=scan_id, status="RUNNING")
@@ -189,7 +200,8 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
 async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
     """Resume an interrupted full scan from its persisted checkpoint."""
     settings = _settings_from_request(request)
-    scan = _load_existing_scan(_repository_from_request(request), scan_id)
+    repository = _repository_from_request(request)
+    scan = _load_existing_scan(repository, scan_id)
     temporal_client = cast(Client, request.app.state.temporal_client)
     if scan.metadata.get("scan_kind") == "diff":
         raise HTTPException(status_code=409, detail="Diff scans cannot be resumed")
@@ -217,6 +229,10 @@ async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
             )
         except ImageTargetSpecError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+    resumed_workflow_id = resume_workflow_id(
+        without_resume_suffix(_current_workflow_id(scan_id, repository)),
+        str(uuid4()),
+    )
     await temporal_client.start_workflow(
         "RunScanWorkflow",
         RunScanInput(
@@ -242,9 +258,10 @@ async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
                 else None
             ),
         ),
-        id=f"{scan_id}-resume-{uuid4()}",
+        id=resumed_workflow_id,
         task_queue=settings.task_queue,
     )
+    repository.update_scan_metadata(scan_id, {"workflow_id": resumed_workflow_id})
     return ScanResponse(scan_id=scan_id, status="RUNNING")
 
 
@@ -265,7 +282,7 @@ async def start_diff_scan(request: Request, body: DiffScanRequest) -> ScanRespon
             output_dir=body.output_dir,
             target_url=body.target_url,
         ),
-        id=scan_id,
+        id=scan_workflow_id(scan_id),
         task_queue=settings.task_queue,
     )
     return ScanResponse(scan_id=scan_id, status="RUNNING")
@@ -292,7 +309,9 @@ async def scan_status_sse(scan_id: str, request: Request) -> EventSourceResponse
         temporal_client = cast(Client, request.app.state.temporal_client)
         last_stage: str | None = None
         try:
-            handle = temporal_client.get_workflow_handle(scan_id)
+            handle = temporal_client.get_workflow_handle(
+                _current_workflow_id(scan_id, _repository_from_request(request))
+            )
         except Exception:
             yield {"event": "error", "data": json.dumps({"error": "Workflow not found"})}
             return
@@ -321,10 +340,11 @@ async def scan_status_sse(scan_id: str, request: Request) -> EventSourceResponse
 async def cancel_scan(scan_id: str, request: Request) -> dict[str, str]:
     """Request cancellation of a running scan workflow."""
     temporal_client = cast(Client, request.app.state.temporal_client)
-    scan = _load_existing_scan(_repository_from_request(request), scan_id)
+    repository = _repository_from_request(request)
+    scan = _load_existing_scan(repository, scan_id)
     if scan.status in (ScanStatus.COMPLETED, ScanStatus.CANCELLED):
         raise HTTPException(status_code=409, detail=f"Scan is already {scan.status.value}")
-    handle = temporal_client.get_workflow_handle(scan_id)
+    handle = temporal_client.get_workflow_handle(_current_workflow_id(scan_id, repository))
     await handle.cancel()
     return {"scan_id": scan_id, "status": "CANCELLING"}
 
@@ -407,6 +427,23 @@ def _load_existing_scan(repository: QuarryRepository, scan_id: str) -> Scan:
         return repository.load_scan(scan_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="Scan not found") from exc
+
+
+def _current_workflow_id(scan_id: str, repository: QuarryRepository) -> str:
+    """The workflow id of a scan's current run.
+
+    The recorded id is the one truth. A row with no record was created before
+    workflow ids were named, so its workflow id is its scan id. A scan with no
+    row yet has a computable first id.
+    """
+    try:
+        scan = repository.load_scan(scan_id)
+    except ValueError:
+        return scan_workflow_id(scan_id)
+    recorded = scan.metadata.get("workflow_id")
+    if isinstance(recorded, str) and recorded:
+        return recorded
+    return scan_id
 
 
 def _metadata_str(scan: Scan, key: str, *, default: str | None = None) -> str | None:

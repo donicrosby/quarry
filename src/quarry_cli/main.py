@@ -849,6 +849,7 @@ async def _benchmark_local_command(
             dynamic_validation_enabled=dynamic_validation,
             live_prove_enabled=live_prove,
             benchmark=True,
+            benchmark_label="local",
         )
         scan_id = result["scan_id"]
         while True:

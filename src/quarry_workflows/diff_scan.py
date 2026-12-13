@@ -85,6 +85,7 @@ class RunDiffScanWorkflow:
             created_at=created_at,
             metadata={
                 "repo_path": input.repo_path,
+                "workflow_id": workflow.info().workflow_id,
                 "base_commit": input.base_commit,
                 "head_commit": input.head_commit,
                 "scan_kind": "diff",

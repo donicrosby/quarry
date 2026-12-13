@@ -41,6 +41,10 @@ class StartScanRequest(BaseModel):
     # True for benchmark scoring runs: forces integrations off (no lifecycle
     # hook or sink fires), regardless of quarry.toml [integrations.*].
     benchmark: bool = False
+    # Optional benchmark task label (e.g. a CyberGym task id). Slugged into the
+    # workflow id `quarry-test-{label}-{scan id}`; ignored unless `benchmark` is
+    # true, and a missing or unusable label falls back to `quarry-test-{scan id}`.
+    benchmark_label: str | None = None
     # Optional client-provided context-injector allowlist. When non-None the
     # server uses it as the scan's active plugin list, overriding quarry.toml
     # scan_defaults.plugins_active; None falls back to the toml default

@@ -57,6 +57,7 @@ class QuarryClient:
         live_prove_enabled: bool = False,
         auth_profiles_json: str | None = None,
         benchmark: bool = False,
+        benchmark_label: str | None = None,
         plugins_active: list[str] | None = None,
         image_target: ImageTargetSpec | None = None,
     ) -> dict[str, str]:
@@ -70,6 +71,10 @@ class QuarryClient:
             "auth_profiles_json": auth_profiles_json,
             "benchmark": benchmark,
         }
+        # Only send the field when set: an absent label keeps the unlabeled test
+        # id (`quarry-test-{scan id}`), backward-compatible with older servers.
+        if benchmark_label is not None:
+            body["benchmark_label"] = benchmark_label
         # Only send the field when set: an omitted field keeps the server's
         # quarry.toml fallback (backward-compatible with older servers).
         if plugins_active is not None:
