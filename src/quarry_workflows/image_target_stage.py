@@ -20,6 +20,7 @@ from typing import Any
 from quarry.schemas import (
     IMAGE_TARGET_PROBE_TIMEOUT_SECONDS,
     IMAGE_TARGET_PULL_TIMEOUT_SECONDS,
+    ResolvedImageTargetSpec,
 )
 from quarry_activities.inputs import (
     CheckStagingVisibilityInput,
@@ -99,6 +100,28 @@ async def ensure_image_ready(
         },
     )
     return presence
+
+
+def pin_image_reference(spec: ResolvedImageTargetSpec, *, image_id: str) -> ResolvedImageTargetSpec:
+    """Point a run at the exact image presence resolved, never the mutable tag.
+
+    The reference a scan submits is a tag, and a tag can resolve to different
+    bytes after presence was established (a concurrent pull or retag, an image
+    removed mid-scan). The run therefore names the image id the ensure step
+    recorded — the bytes that were present — and the run vector refuses to
+    pull, so a missing image is an infrastructure failure rather than a silent
+    transfer whose bytes presence never recorded.
+
+    Raises when the ensure step produced no id: running the tag instead would
+    reopen exactly the gap this closes.
+    """
+    pinned = image_id.strip()
+    if not pinned:
+        msg = (
+            "ensure-target-image resolved no image id; refusing to run the mutable image reference"
+        )
+        raise ValueError(msg)
+    return spec.model_copy(update={"image": pinned})
 
 
 async def prove_staging_visibility(

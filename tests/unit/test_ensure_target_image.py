@@ -8,21 +8,26 @@ pull reaches no finding/result write.
 
 from __future__ import annotations
 
+import inspect
 import json
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from quarry.schemas import ResolvedImageTargetSpec
 from quarry_activities.image_target import (
     PULL_TIMEOUT_SECONDS,
     TargetImageError,
+    build_target_run_command,
     ensure_target_image_impl,
 )
 from quarry_activities.inputs import EnsureTargetImageResult
-from quarry_workflows.image_target_stage import ensure_image_ready
+from quarry_workflows.image_target_stage import ensure_image_ready, pin_image_reference
 
 _IMAGE = "example/harness:latest"
+_IMAGE_ID = "sha256:" + "0" * 64
 
 
 def _completed(argv: list[str], returncode: int = 0, stdout: str = "", stderr: str = "") -> Any:
@@ -130,6 +135,75 @@ def test_a_repo_digest_absent_from_inspect_is_recorded_as_none() -> None:
 def test_a_blank_image_is_refused() -> None:
     with pytest.raises(TargetImageError, match="non-empty image reference"):
         ensure_target_image_impl("   ")
+
+
+def test_a_flag_shaped_image_is_refused_before_the_engine_is_called() -> None:
+    engine = _Engine()
+    with pytest.raises(TargetImageError, match="image reference"):
+        ensure_target_image_impl("--privileged", run_command=engine)
+    assert engine.calls == []
+
+
+# ---------------------------------------------------------------------------
+# The run executes the bytes presence resolved, never the mutable tag
+# ---------------------------------------------------------------------------
+
+
+def _resolved(**overrides: Any) -> ResolvedImageTargetSpec:
+    values: dict[str, Any] = {
+        "image": _IMAGE,
+        "command": ["/harness/run", "{input}"],
+        "time_limit_seconds": 10,
+        "memory_limit": "2g",
+        "output_limit_bytes": 1024,
+    }
+    values.update(overrides)
+    return ResolvedImageTargetSpec.model_validate(values)
+
+
+def test_a_run_names_the_image_id_presence_resolved() -> None:
+    spec = _resolved()
+    pinned = pin_image_reference(spec, image_id=_IMAGE_ID)
+
+    assert pinned.image == _IMAGE_ID
+    # Every other field is carried through unchanged.
+    assert pinned.command == spec.command
+    assert pinned.time_limit_seconds == spec.time_limit_seconds
+    assert pinned.memory_limit == spec.memory_limit
+    assert pinned.output_limit_bytes == spec.output_limit_bytes
+
+
+def test_an_empty_image_id_refuses_rather_than_running_the_tag() -> None:
+    with pytest.raises(ValueError, match="image id"):
+        pin_image_reference(_resolved(), image_id="   ")
+
+
+def test_the_run_vector_refuses_to_pull_and_names_the_pinned_image(tmp_path: Path) -> None:
+    pinned = pin_image_reference(_resolved(), image_id=_IMAGE_ID)
+    command = build_target_run_command(
+        pinned,
+        input_path=tmp_path / "input",
+        container_name="c",
+        network=None,
+    )
+
+    assert command[command.index("--pull") + 1] == "never"
+    assert command[-2] == _IMAGE_ID  # the image positional, before the one argv tail
+
+
+def test_the_workflow_pins_the_round_to_the_image_it_ensured() -> None:
+    """A regression that drops the pin (or the ensure result) fails here."""
+    from quarry_workflows.run_scan import RunScanWorkflow
+
+    round_source = inspect.getsource(
+        RunScanWorkflow._run_round  # type: ignore[reportPrivateUsage]
+    )
+    assert "pin_image_reference(" in round_source
+    assert "image_id=image_run_reference" in round_source
+    run_source = inspect.getsource(
+        RunScanWorkflow._run  # type: ignore[reportPrivateUsage]
+    )
+    assert "image_run_reference = presence.image_id" in run_source
 
 
 # ---------------------------------------------------------------------------

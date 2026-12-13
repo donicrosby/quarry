@@ -123,6 +123,11 @@ A run against an image target SHALL execute the target's fixed argument vector w
 - **WHEN** a stream exceeds the output bound
 - **THEN** it is truncated to the bound and the truncation is recorded on the capture, and the harness holds no more than the bound of each stream while the run is in flight
 
+#### Scenario: The run executes the image presence resolved
+
+- **WHEN** an input runs after presence was established
+- **THEN** the run vector names the image id that was resolved at ensure time and refuses to pull, so a retag after presence, or an image removed mid-scan, cannot change the bytes that ran — a missing image is an infrastructure failure, never an unrecorded pull
+
 #### Scenario: An infrastructure failure is never an outcome
 
 - **WHEN** the container engine exits with an infrastructure code (125, 126 or 127)

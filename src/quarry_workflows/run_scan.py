@@ -218,6 +218,7 @@ from quarry_workflows.exploitation_loop import (
 from quarry_workflows.image_target_stage import (
     ensure_image_ready,
     image_staging_root_for,
+    pin_image_reference,
     prove_staging_visibility,
 )
 
@@ -781,7 +782,7 @@ class RunScanWorkflow:
             await _append_workflow_event(scan_input.db_path, scan.id, event_type, payload)
 
         if scan_input.image_target is not None:
-            await ensure_image_ready(
+            presence = await ensure_image_ready(
                 image=scan_input.image_target.image,
                 scan_id=scan.id,
                 execute_activity=workflow.execute_activity,
@@ -789,6 +790,11 @@ class RunScanWorkflow:
                 append_event=_stage_event,
                 retry_policy=self._retry_policy,
             )
+            # Runs execute the exact bytes presence resolved, never the mutable
+            # tag; every round's crash-input dispatch is pinned to this id.
+            image_run_reference = presence.image_id
+        else:
+            image_run_reference = ""
 
         scan_manifest = await self._record_manifest(scan_input, scan)
 
@@ -1353,6 +1359,7 @@ class RunScanWorkflow:
                 proof_artifacts,
                 hunter_gaps,
                 traced_finding_ids,
+                image_run_reference=image_run_reference,
             )
 
             hunted_cells.update(cell_key(t) for t in round_tasks)
@@ -2425,6 +2432,7 @@ class RunScanWorkflow:
         proof_artifacts: list[ProofArtifact],
         hunter_gaps: list[dict[str, Any]],
         traced_finding_ids: set[str],
+        image_run_reference: str = "",
     ) -> _RoundOutcome:
         """Run one ADR-022 round: hunt -> validate -> dedup -> (prove) -> trace.
 
@@ -3822,6 +3830,10 @@ class RunScanWorkflow:
                         msg = "crash-input loop requires an image target"
                         raise RuntimeError(msg)
                     target_spec = image_target
+                    # The run executes the exact bytes the ensure step resolved,
+                    # never the mutable tag. The model-facing reference stays
+                    # the submitted one.
+                    run_target_spec = pin_image_reference(target_spec, image_id=image_run_reference)
                     async with prove_semaphore:
 
                         async def dispatch_turn(
@@ -3862,7 +3874,7 @@ class RunScanWorkflow:
                                         scan_id=scan.id,
                                         candidate_finding_id=finding.id,
                                         run_index=run_index,
-                                        image_target_json=target_spec.model_dump_json(),
+                                        image_target_json=run_target_spec.model_dump_json(),
                                         input_artifact_json=input_ref.model_dump_json(),
                                         artifact_store_path=artifact_root,
                                         staging_root=image_staging_root,

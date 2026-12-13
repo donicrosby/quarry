@@ -426,6 +426,11 @@ def build_target_run_command(
         argv[0],
         "-v",
         f"{container_input_path}:{container_input_path}:ro",
+        # A run never transfers bytes: a missing image is an infrastructure
+        # failure (the engine's pull-refused exit), never a silent pull whose
+        # bytes were not the ones presence recorded.
+        "--pull",
+        "never",
         spec.image,
         *argv[1:],
     ]

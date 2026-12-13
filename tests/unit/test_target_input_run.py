@@ -157,6 +157,9 @@ def test_a_confined_run_carries_every_control(tmp_path: Path) -> None:
     assert argv[argv.index("--network") + 1] == "none"
     assert argv[argv.index("--memory") + 1] == "2g"
     assert argv[argv.index("--memory-swap") + 1] == "2g"
+    # The image is never pulled at run time: a missing image is an
+    # infrastructure failure, not a silent, unrecorded transfer.
+    assert argv[argv.index("--pull") + 1] == "never"
     assert argv[-4] == _IMAGE
     # The stream bound and the time limit reach the process runner.
     assert engine.calls[0][1]["timeout_seconds"] == 10
