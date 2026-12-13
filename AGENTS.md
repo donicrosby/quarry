@@ -24,8 +24,8 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 
 | Package | Purpose |
 |---|---|
-| `quarry` | Core schemas, config, fingerprints (`compute_fingerprint`, sink-locator dedup key), panel/focus resolver (`panel_config.py`) |
-| `quarry_activities` | Temporal activities (side effects: git, filesystem, DB, regex scanning, recon) |
+| `quarry` | Core schemas, config, fingerprints (`compute_fingerprint`, sink-locator dedup key), panel/focus resolver (`panel_config.py`), operator briefs (`operator_brief.py`), image-target references (`image_target.py`) |
+| `quarry_activities` | Temporal activities (side effects: git, filesystem, DB, regex scanning, recon; image targets and crash-input runs: `ensure-target-image`, `check-staging-visibility`, `target-input-run`, `crash-input-turn`) |
 | `quarry_workflows` | Temporal workflows (pure orchestration — **no I/O**) |
 | `quarry_worker` | Standalone Temporal worker entrypoint |
 | `quarry_server` | FastAPI HTTP API + in-process Temporal worker (via lifespan) |
@@ -40,7 +40,7 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 | `quarry_artifacts` | Artifact storage — `LocalArtifactStore` (filesystem-backed) |
 | `quarry_integrations` | Finding sinks — dry-run Jira/Slack delivery, idempotent per scan |
 
-**Data flow**: CLI/TUI → `QuarryClient` (httpx) → FastAPI server → Temporal workflow → activities → SQLite/filesystem. A `kb-recon` activity (cpc slice 2) builds a knowledge-base root index per scan; the `kb_context` injector (cpc slice 3) resolves KB references into rendered hunt/gapfill/validate prompt context, with inline fallback when references are absent.
+**Data flow**: CLI/TUI → `QuarryClient` (httpx) → FastAPI server → Temporal workflow → activities → SQLite/filesystem. A `kb-recon` activity (cpc slice 2) builds a knowledge-base root index per scan; the `kb_context` injector (cpc slice 3) resolves KB references into rendered hunt/gapfill/validate prompt context, with inline fallback when references are absent. A scan may name a prebuilt image as its live target. `ensure-target-image` inspects it (pulling only when it is missing) and records the digest of the exact bytes, before anything timed runs; in PROVE the crash-input loop proposes an input (`crash-input-turn`), runs it against that digest with `--pull never` (`target-input-run`), and feeds the run's output back inside the untrusted region.
 
 **Dedup keys on the sink (cpc slice 7)**: `dedup_impl` groups findings by `compute_sink_dedup_key` — the sink locator (`evidence_path[0]`, the ordered sink-first path) + title — falling back to the legacy `root_cause_key` only for findings without an ordered path. Every finding-construction site (hunt parse, secrets plugin, diff scan, FinalFinding promotion) populates `evidence_path`; reads that used to take `source_refs[0]` (dynamic-evidence link, benchmark file key) prefer `evidence_path[0]` now. `source_refs` is retained for back-compat and fallback only — no stage relies on its ordering.
 
@@ -52,6 +52,7 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 
 - **`run_agent_loop` runs inside activities only.** Never call it in workflow code — workflows are pure orchestration. All multi-turn model interaction happens inside `quarry_activities/recon_*.py` (and future hunt/prove activities).
 - **Instruction/evidence separation.** All target-controlled content enters the loop via `<target_content>` tags (after `scrub()`, and after `neutralize_target_content_tags` makes the tag's own spellings inert in it). Scope exclusions live in the instruction envelope (system message), never inside `<target_content>`.
+- **Memory-safety needs a crash.** A `memory_safety` candidate is never proven by reading alone: `validate_impl` keeps it `needs_proof` without a demonstrated crash (`_has_demonstrated_crash`), and dynamic HTTP evidence never promotes it (`promote_with_dynamic_evidence` returns `None` for the class). An operator brief (the scan's `BriefDocument` list) is rendered into hunt, gapfill and prove prompts only, never the validator's; each document is size-bounded (name and text) and its tag spellings are neutralized before rendering.
 - **Iteration and budget caps.** `max_iterations` and `BudgetSpec.max_cost_usd` are hard limits; `run_agent_loop` returns `stop_reason="max_iterations"` or `"budget_exceeded"` when either fires.
 - **Repo-root path restriction.** `ToolRunner` resolves all `path` inputs via `Path.resolve()` + `is_relative_to()` and raises `ToolSecurityError` on escape. No tool may read files outside the repo root.
 - **Role allowlist.** Each `ToolSpec` declares the roles allowed to call it. `ToolRunner.run()` raises `UnauthorizedToolError` if the current role is not in that list.
@@ -135,7 +136,7 @@ it on commits that touch `openspec/`).
 
 ## Key Schemas
 
-- `src/quarry/schemas.py` — `Scan`, `CandidateFinding`, `FinalFinding`, `EvidencePathElement`, `DeploymentIntent`, `ReVerificationOutcome`, `VerdictDefaults`, `GitDiff`, `ChangedFile`, `ImpactedCodeRegion`, `DiffLabel`, `ScanStatus`, `ArchitectureDoc`, `Subsystem`, `TrustBoundary`, `BuildCommand`, `AgentStep`, `AgentLoopResult`, `ScopeExclusion`, `SubsystemAssignment`, `ChecklistConstraint`/`ChecklistOutcome`/`ChecklistItem` (adversarial checklist verdict), `KBRootIndex`/`KBComponentEntity`/`KBVulnClassNote`/`KBDependencyGraph`/`KBContextProvenance` (knowledge base), `ProductionFileStatus`/`ProductionFileAccounting` (coverage file accounting), etc.
+- `src/quarry/schemas.py` — `Scan`, `CandidateFinding`, `FinalFinding`, `EvidencePathElement`, `DeploymentIntent`, `ReVerificationOutcome`, `VerdictDefaults`, `GitDiff`, `ChangedFile`, `ImpactedCodeRegion`, `DiffLabel`, `ScanStatus`, `ArchitectureDoc`, `Subsystem`, `TrustBoundary`, `BuildCommand`, `AgentStep`, `AgentLoopResult`, `ScopeExclusion`, `SubsystemAssignment`, `ChecklistConstraint`/`ChecklistOutcome`/`ChecklistItem` (adversarial checklist verdict), `KBRootIndex`/`KBComponentEntity`/`KBVulnClassNote`/`KBDependencyGraph`/`KBContextProvenance` (knowledge base), `ProductionFileStatus`/`ProductionFileAccounting` (coverage file accounting), `BriefDocument`, `ImageTargetSpec`/`ResolvedImageTargetSpec`, `TargetInputCapture`/`TargetInputRunRecord` (image targets and crash-input runs; `VulnerabilityClass.MEMORY_SAFETY`, `ArtifactKind.TARGET_INPUT`), etc.
 - `src/quarry/panel_config.py` — `QuarryConfig`, `load_quarry_config`, `resolve_panel`, `resolve_focus`.
 - `src/quarry_activities/inputs.py` — All Pydantic BaseModel activity input classes.
 - `src/quarry_server/schemas.py` — FastAPI request/response models.
