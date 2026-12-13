@@ -45,7 +45,6 @@ OUTCOME_PROVED = "proved"
 OUTCOME_NOT_PROVED = "not_proved"
 OUTCOME_NEEDS_REVIEW = "needs_manual_review"
 OUTCOME_BUDGET_EXCEEDED = "budget_exceeded"
-OUTCOME_NO_IMAGE_TARGET = "no_image_target"
 
 
 @dataclass(frozen=True)
@@ -56,7 +55,6 @@ class CrashInputLoopResult:
     candidate: CandidateFinding
     runs_used: int
     records: list[TargetInputRunRecord]
-    crash_capture: TargetInputCapture | None = None
     input_ref: ArtifactRef | None = None
     final_finding: FinalFinding | None = None
     proof_artifact: ProofArtifact | None = None
@@ -328,7 +326,6 @@ async def run_crash_input_loop(
                 candidate=candidate,
                 runs_used=len(records),
                 records=records,
-                crash_capture=capture,
                 input_ref=input_ref,
                 final_finding=final,
                 proof_artifact=proof,

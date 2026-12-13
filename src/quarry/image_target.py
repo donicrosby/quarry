@@ -12,6 +12,8 @@ with the scan); ``ResolvedImageTargetSpec`` is what the run seam consumes.
 
 from __future__ import annotations
 
+from typing import cast
+
 from pydantic import ValidationError
 
 from quarry.schemas import ImageTargetSpec, ResolvedImageTargetSpec
@@ -67,9 +69,10 @@ def resolve_image_target_spec(
         return ResolvedImageTargetSpec(
             image=spec.image,
             command=list(spec.command),
-            time_limit_seconds=time_limit,
-            memory_limit=memory_limit,
-            output_limit_bytes=output_limit,
+            # The missing-bound refusal above guarantees all three are set.
+            time_limit_seconds=cast("int", time_limit),
+            memory_limit=cast("str", memory_limit),
+            output_limit_bytes=cast("int", output_limit),
             network_enabled=spec.network_enabled,
         )
     except ValidationError as exc:

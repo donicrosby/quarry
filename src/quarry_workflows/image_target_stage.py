@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any, Protocol
+from typing import Any
 
 from quarry_activities.image_target import (
     DEFAULT_PROBE_TIMEOUT_SECONDS,
@@ -33,18 +33,11 @@ from quarry_activities.inputs import (
 DEFAULT_STAGING_SUBDIR = "image-target-runs"
 
 
-class ExecuteActivity(Protocol):
-    """The slice of ``workflow.execute_activity`` this stage depends on."""
-
-    async def __call__(
-        self,
-        activity: str,
-        arg: Any = ...,
-        *,
-        start_to_close_timeout: timedelta | None = ...,
-        heartbeat_timeout: timedelta | None = ...,
-        retry_policy: Any = ...,
-    ) -> Any: ...
+#: The workflow's activity executor (``workflow.execute_activity``), injected so
+#: tests pin the dispatch order without a Temporal runtime. Its overload set
+#: cannot be expressed structurally without narrowing which activities a future
+#: call may schedule, so the stage takes it as-is.
+ExecuteActivity = Any
 
 
 PersistState = Callable[[str, dict[str, Any]], Awaitable[Any]]
