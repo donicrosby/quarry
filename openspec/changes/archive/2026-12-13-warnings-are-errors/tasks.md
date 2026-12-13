@@ -125,8 +125,10 @@ Review record: the spec review required changes; the spec was fixed and an indep
 
 ## 6. Landing
 
-- [ ] 6.1 The full gate battery on the assembled tree; the whole suites green
+- [x] 6.1 The full gate battery on the assembled tree; the whole suites green
   with empty warnings summaries on the exact tip. Proof: the gate output.
+
+  Proof: unit and golden 3399 passed / 8 skipped; integration 370 passed / 23 skipped; no warnings summary in either; store, pre-commit, publication scan and identity green. The suites ran on the commit before the one that ticked this box; the source and test trees of the two are identical.
 - [ ] 6.2 The instruction-file row (design.md §Migration Plan) applied under
   the approval flow for instruction files, or named under Deviations. Proof:
   the commit, or the deviation note.
