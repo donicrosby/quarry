@@ -112,10 +112,18 @@ extend-immutable-calls = ["fastapi.Query", "fastapi.Path", "fastapi.Depends", "f
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-n auto"
+# The anyio pytest plugin is unused here (no marks, no fixtures); unloading it
+# drops its third-party deprecation from every run.
+addopts = "-n auto -p no:anyio"
+# Pinned explicitly: `function` is today's behavior (every async fixture is
+# function-scoped) and silences pytest-asyncio's config-time warning.
+asyncio_default_fixture_loop_scope = "function"
 timeout = 300
+# Every warning is an error in every run, local or CI (ResourceWarnings keep
+# their friendly guard failure in tests/conftest.py, whose `always` filter
+# outranks this one inside the guard context).
 filterwarnings = [
-    "error::ResourceWarning",
+    "error",
 ]
 
 [tool.pyright]

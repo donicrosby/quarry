@@ -25,6 +25,7 @@ from typing import Any, cast
 import pytest
 from temporalio import activity
 from temporalio.client import Client
+from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from quarry.schemas import AgentTask, ModelInvocation, VulnerabilityClass
@@ -395,6 +396,10 @@ async def test_multi_round_history_replays_deterministically(
     replayer = Replayer(
         workflows=[RunScanWorkflow, ReconWorkflow, CommitStageWorkflow],
         workflow_runner=UnsandboxedWorkflowRunner(),
+        # Replay must decode history with the same converter the run encoded it
+        # with; the default converter falls back to the deprecated
+        # Model.parse_obj, which is a warning (and therefore an error).
+        data_converter=pydantic_data_converter,
     )
     # Raises on non-determinism; a clean return proves the multi-round history
     # replays identically.
@@ -1485,5 +1490,6 @@ async def test_forced_round_replays_deterministically(
     replayer = Replayer(
         workflows=[RunScanWorkflow, ReconWorkflow, CommitStageWorkflow],
         workflow_runner=UnsandboxedWorkflowRunner(),
+        data_converter=pydantic_data_converter,
     )
     await replayer.replay_workflow(history, raise_on_replay_failure=True)

@@ -37,13 +37,19 @@ jobs:
       # Supply-chain gate (spec: supply-chain-hardening): every action ref and
       # every remote pre-commit hook rev must be a full commit SHA. A floating
       # tag lets upstream mutate what CI executes with no Quarry-side diff.
+      # PYTHONWARNINGS=error: this step runs project code outside pytest, so
+      # warnings are errors here too (spec: warnings-are-errors).
       - name: pinned action + pre-commit refs (supply-chain)
+        env:
+          PYTHONWARNINGS: "error"
         run: uv run python scripts/check_pinned_refs.py
       - name: ruff lint
         run: uv run ruff check .
       - name: ruff format
         run: uv run ruff format --check .
       - name: prompt-lint (ADR-019)
+        env:
+          PYTHONWARNINGS: "error"
         run: uv run python scripts/prompt_lint.py src
       - name: pyright (strict)
         run: uv run pyright
@@ -96,6 +102,8 @@ jobs:
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --group dev --frozen
       - name: fixture inventory (huntable vs benchmarkable)
+        env:
+          PYTHONWARNINGS: "error"
         run: uv run quarry benchmark inventory
       - name: pytest (benchmark suite)
         run: >
@@ -139,7 +147,7 @@ jobs:
       - run: uv sync --group dev --frozen
       # Self-contained: conftest spins up an in-process Temporal test env
       # (start_time_skipping), so no external services are needed. pytest config
-      # already sets -n auto + 300s per-test timeout + ResourceWarning-as-error.
+      # already sets -n auto + 300s per-test timeout + warnings-as-errors.
       # --dist loadfile keeps each test file on a single xdist worker so the
       # sandbox-fork tests are not interleaved into the Temporal-heavy files
       # wherever -n auto happens to schedule them. GitHub runners cap

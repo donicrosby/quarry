@@ -38,6 +38,8 @@ from quarry.schemas import (
     BriefDocument,
     CallGraph,
     CandidateFinding,
+    CredibilityLevel,
+    EnsembleJudgement,
     EntryPoint,
     ExploitChain,
     ExploitStep,
@@ -2878,15 +2880,29 @@ class RunScanWorkflow:
                 verdict = str(payload_dict.get("verdict", "")).lower()
                 # Mirror the ensemble credibility posterior (design D3) onto the
                 # candidate so it flows to whichever report section it lands in.
-                credibility = payload_dict.get("credibility")
-                ensemble = payload_dict.get("ensemble")
+                # The payload arrives from an activity as JSON, so coerce each
+                # mirrored value onto the model's field type before model_copy:
+                # model_copy does not validate, and a raw string or dict left on
+                # an enum/model field serializes with a pydantic warning.
+                credibility_raw = payload_dict.get("credibility")
+                ensemble_raw = payload_dict.get("ensemble")
                 cascade_corroborated = payload_dict.get("corroborated")
                 cascade_step = payload_dict.get("cascade_step")
-                if credibility is not None or ensemble or cascade_step is not None:
+                if credibility_raw is not None or ensemble_raw or cascade_step is not None:
+                    ensemble_items = cast("list[Any]", ensemble_raw) if ensemble_raw else []
                     candidate = candidate.model_copy(
                         update={
-                            "credibility": credibility,
-                            "ensemble": ensemble or [],
+                            "credibility": (
+                                CredibilityLevel(credibility_raw)
+                                if isinstance(credibility_raw, str)
+                                else credibility_raw
+                            ),
+                            "ensemble": [
+                                EnsembleJudgement.model_validate(item)
+                                if isinstance(item, dict)
+                                else item
+                                for item in ensemble_items
+                            ],
                             "corroborated": bool(cascade_corroborated),
                             "cascade_step": cascade_step,
                         }
