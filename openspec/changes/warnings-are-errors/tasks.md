@@ -45,7 +45,7 @@
 - [x] 2.3 Plugin policy red: the policy assertion that the anyio pytest plugin
   is unregistered fails on main (auto-loaded via its `pytest11` entry point).
   Proof: pytest red on main, green after 3.1.
-- [ ] 2.4 Workflow policy red: the policy assertion that the three named steps
+- [x] 2.4 Workflow policy red: the policy assertion that the three named steps
   set `PYTHONWARNINGS=error` fails on main (no step sets it). Proof: pytest red
   on main, green after 3.4.
 - [ ] 2.5 Sandbox e2e red: run `tests/integration/test_e2e_temporal.py` under
@@ -77,7 +77,7 @@
   (a second `pytest.warns` around the activity round-trip in
   `test_multipart_ignores_body_when_populated`, design.md D5). Proof: 2.6
   green; the file green under the policy.
-- [ ] 3.4 `.github/workflows/ci.yml`: `PYTHONWARNINGS=error` on the three named
+- [x] 3.4 `.github/workflows/ci.yml`: `PYTHONWARNINGS=error` on the three named
   steps; update the stale comment naming ResourceWarning-as-error (line 142).
   Proof: 2.4 green; the three steps exit 0 locally under the env var.
 - [x] 3.5 `tests/unit/test_warnings_policy.py` complete: the config assertions,
