@@ -17,8 +17,10 @@
 
 ## 3. Verify
 
-- [ ] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run (template-routing falls back to generic before 2.2; promotion test promotes on static reading before 2.4; inventory roster/count fails before 2.1/2.5)
-- [ ] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run python scripts/prompt_lint.py src` (a prompt is touched), `uv run pyright`, `uvx --from 'vulture==2.16' vulture src ci/vulture_allowlist.py --min-confidence 60`, the pytest shards, and `bash scripts/openspec-validate.sh` — proof: the recorded output
+- [x] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run (template-routing falls back to generic before 2.2; promotion test promotes on static reading before 2.4; inventory roster/count fails before 2.1/2.5)
+  - recorded: pre-change runs are in the build evidence (`red-1-memory-safety-unit.txt`, `red-pre-change.txt`, `red-behavioral.txt`); the class and the crash gate do not exist on the base commit, so those tests fail at import/attribute resolution, and the template is absent (`TemplateNotFoundError`).
+- [x] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run python scripts/prompt_lint.py src` (a prompt is touched), `uv run pyright`, `uvx --from 'vulture==2.16' vulture src ci/vulture_allowlist.py --min-confidence 60`, the pytest shards, and `bash scripts/openspec-validate.sh` — proof: the recorded output
+  - recorded: `uv lock --check` resolved; ruff check/format clean (551 files formatted); prompt_lint OK; pyright 0 errors; vulture rc=0; openspec: OK (73 passed / 0 failed); `tests/unit` + `tests/golden` 3089 passed, 8 skipped; `tests/integration` 319 passed, 13 skipped, 8 failed — the 8 are sandbox-fork failures (`Cannot fork`, RLIMIT_NPROC=64 against a busy host uid) reproduced unchanged on the pre-change base commit, recorded in the build evidence (`sandbox-fork-preexisting.txt`, `probe-nproc.txt`).
 
 ## 4. Review
 
