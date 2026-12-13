@@ -59,17 +59,17 @@
 
 ## 3. Implementation (build)
 
-- [ ] 3.1 Add `src/quarry_activities/nproc_probe.py` (stdlib only):
+- [x] 3.1 Add `src/quarry_activities/nproc_probe.py` (stdlib only):
   `search_process_count(probe, hard, *, max_probes, budget_s)` pure with an injectable
   probe; the real fork probe touches soft only; bracket by doubling, then bisect;
   `MAX_PROBES = 64`, `SEARCH_BUDGET_SECONDS = 2.0`; a script entry (`main()`) printing
   the count or the refusal cause. Proof: the 2.4 unit tests green.
-- [ ] 3.2 Add `SandboxLimitError` beside `ToolSecurityError` in
+- [x] 3.2 Add `SandboxLimitError` beside `ToolSecurityError` in
   `src/quarry_activities/sandbox.py`; `LocalSubprocessSandbox.run` measures via the
   helper script (`PROBE_HELPER_TIMEOUT_SECONDS = 10`), computes
   `count + NPROC_ALLOWANCE`, and refuses before the spawn on every unappliable cause,
   with the messages in design.md D5. Proof: the 2.3 refusal tests green.
-- [ ] 3.3 Name the allowance `NPROC_ALLOWANCE = 64` in `sandbox.py`; the child's
+- [x] 3.3 Name the allowance `NPROC_ALLOWANCE = 64` in `sandbox.py`; the child's
   preexec applies the computed NPROC plus unchanged CPU (10 s) and address-space
   (512 MB) limits; the no-resource-module path skips measurement and limits as today.
   Add `TestProcessLimit::test_cpu_and_address_space_limits_unchanged` (a sandboxed

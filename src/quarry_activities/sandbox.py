@@ -27,6 +27,20 @@ see :mod:`quarry.egress`).
           reachable targets from inside the sandbox.  Production network
           containment is one of these tiers.
 
+**The process limit (Tier 1):** ``RLIMIT_NPROC`` caps the process count of the
+real user ID on the whole machine, so a fixed value fails every sandboxed fork
+on an account that already runs more processes than the value.  The limit is
+therefore the invoking user's current process count plus a fixed allowance
+(:data:`NPROC_ALLOWANCE`): it bounds what the sandboxed command may add while
+leaving the rest of the account alone.  The count is measured over the soft
+limit before the spawn, in a stdlib-only helper process
+(:mod:`quarry_activities.nproc_probe`), because ``setrlimit`` is process wide
+and activities share a thread pool.  A limit that cannot be applied refuses the
+run with :class:`SandboxLimitError` before anything executes.  The kernel does
+not enforce the limit for a privileged process (root, or ``CAP_SYS_ADMIN`` /
+``CAP_SYS_RESOURCE``), and a platform without the ``resource`` module runs
+without the limits, as before.
+
 **The host is never in scope.**  The machine running the sandbox is NEVER a
 testing target.  Privilege-escalation checks execute *inside* the sandbox only —
 never against the host kernel or host processes — regardless of tier.
@@ -45,11 +59,15 @@ See ADR-017 §5 and ADR-024 §A for the full tier rationale.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
+import importlib.util
 import ipaddress
 import json
+import os
 import re
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -70,6 +88,16 @@ class ToolSecurityError(Exception):
 
     Caught by sandbox_exec_activity and returned as a refused ToolCallRecord
     (never silently dropped).
+    """
+
+
+class SandboxLimitError(Exception):
+    """Raised when the sandbox's resource limits cannot be applied.
+
+    A limit that cannot be applied is an environment capability failure, not a
+    request violating a security boundary, so this is deliberately not a
+    :class:`ToolSecurityError`.  It is raised before anything executes; no
+    :class:`SandboxResult` is returned, and the message names the cause.
     """
 
 
@@ -145,6 +173,24 @@ MAX_OUTPUT_BYTES: int = 10 * 1024  # 10 KB, mirrors http_utils MAX_RESPONSE_BODY
 # Hard upper bound on execution time regardless of spec.timeout_seconds.
 HARD_TIMEOUT_SECONDS: int = 60
 
+#: Processes a sandboxed command may add.  The child's ``RLIMIT_NPROC`` is the
+#: invoking user's current process count plus this allowance, so the kernel
+#: stops a fork flood started inside the sandbox without capping the account.
+NPROC_ALLOWANCE: int = 64
+
+#: How long the process-count probe helper may run before the run is refused.
+PROBE_HELPER_TIMEOUT_SECONDS: int = 10
+
+#: The stdlib-only helper that measures the invoking user's process count.  It
+#: runs as a script by file path so it never imports this package (whose
+#: ``__init__`` pulls in diff/repo/reporting) and never touches this process's
+#: limits.
+_PROBE_HELPER_PATH = Path(__file__).with_name("nproc_probe.py")
+
+#: Whether this platform exposes POSIX resource limits.  Without the module the
+#: backend measures nothing and applies no limits, as it always has.
+_RESOURCE_AVAILABLE: bool = importlib.util.find_spec("resource") is not None
+
 # Env var prefixes that are NEVER inherited from the parent process.
 BLOCKED_ENV_PREFIXES: tuple[str, ...] = (
     "HTTP_PROXY",
@@ -210,8 +256,16 @@ def _redact_env_dump_output(raw_stdout: str) -> str:
     return f"{matching} environment variables present (redacted)"
 
 
-def _set_rlimits() -> None:
-    """preexec_fn: apply POSIX resource limits inside the child process."""
+def _set_rlimits(nproc_limit: int | None = None, nproc_hard: int | None = None) -> None:
+    """preexec_fn: apply POSIX resource limits inside the child process.
+
+    *nproc_limit* / *nproc_hard* are precomputed by the parent (the invoking
+    user's process count plus :data:`NPROC_ALLOWANCE`, and the inherited hard
+    limit); both are None when the process count could not be measured because
+    the platform has no ``resource`` module.  This function only applies
+    numbers — the search that produces them runs in a helper process, never
+    here: this runs in a forked child of a multithreaded parent.
+    """
     try:
         import resource
 
@@ -219,8 +273,9 @@ def _set_rlimits() -> None:
         resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
         # 512 MB virtual address space
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
-        # 64 child processes
-        resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+        # count + allowance processes for the invoking user
+        if nproc_limit is not None and nproc_hard is not None:
+            resource.setrlimit(resource.RLIMIT_NPROC, (nproc_limit, nproc_hard))
     except (AttributeError, ValueError):
         # resource module not available (Windows); rlimits best-effort only.
         pass
@@ -332,6 +387,10 @@ class LocalSubprocessSandbox:
         ``canary_active`` is accepted for Protocol conformance and ignored: Tier 1
         has no container capabilities to drop (it is CLI-only, no kernel-enforced
         egress — see the class docstring).
+
+        The process limit is measured before the spawn (see
+        :meth:`_measure_nproc_limits`): a run whose limit cannot be applied
+        raises :class:`SandboxLimitError` here, before anything executes.
         """
         if egress_policy is not None and not egress_policy.is_empty():
             msg = (
@@ -347,12 +406,18 @@ class LocalSubprocessSandbox:
         _validate_args(spec.args)
         resolved_cwd = _resolve_sandbox_cwd(spec.cwd, work_dir)
         _stage_input_files(spec.input_files, work_dir)
+        nproc_limits = self._measure_nproc_limits()
         env = _build_safe_env(resolved_env, spec.env)
         timeout = min(spec.timeout_seconds, HARD_TIMEOUT_SECONDS)
 
         cmd = [spec.command, *spec.args]
         start = time.monotonic()
         timed_out = False
+        preexec_fn = (
+            _set_rlimits
+            if nproc_limits is None
+            else functools.partial(_set_rlimits, nproc_limits[0], nproc_limits[1])
+        )
         try:
             proc = subprocess.run(
                 cmd,
@@ -362,7 +427,7 @@ class LocalSubprocessSandbox:
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                preexec_fn=_set_rlimits,
+                preexec_fn=preexec_fn,
             )
             stdout = proc.stdout
             stderr = proc.stderr
@@ -372,6 +437,15 @@ class LocalSubprocessSandbox:
             stdout = _decode_timeout_stream(exc.stdout)
             stderr = _decode_timeout_stream(exc.stderr)
             exit_code = 124  # conventional timeout exit code (same as GNU timeout)
+        except subprocess.SubprocessError as exc:
+            # Fail-closed backstop for the applied NPROC limit: the parent
+            # pre-validates it, so a failure inside preexec_fn should not fire.
+            # Without the resource module no limit was requested and the
+            # platform behaves as before.
+            if nproc_limits is None:
+                raise
+            msg = f"process limit could not be applied: {exc}"
+            raise SandboxLimitError(msg) from exc
 
         elapsed_ms = int((time.monotonic() - start) * 1000)
 
@@ -388,6 +462,54 @@ class LocalSubprocessSandbox:
             elapsed_ms=elapsed_ms,
             timed_out=timed_out,
         )
+
+    def _measure_nproc_limits(self) -> tuple[int, int] | None:
+        """Measure the invoking user's process count and compute the NPROC limits.
+
+        Returns ``(count + NPROC_ALLOWANCE, inherited hard limit)``, or None on a
+        platform without the ``resource`` module (no measurement and no limits,
+        as before).  The count is measured in a stdlib-only helper process, so no
+        limit change ever touches this process or a sibling activity thread; the
+        helper is bounded by :data:`PROBE_HELPER_TIMEOUT_SECONDS`.
+
+        A count that cannot be measured, or a computed limit above the inherited
+        hard limit, raises :class:`SandboxLimitError` naming the cause — before
+        the command process starts, and instead of an ordinary
+        :class:`SandboxResult`.
+        """
+        if not _RESOURCE_AVAILABLE:
+            return None
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(_PROBE_HELPER_PATH)],
+                capture_output=True,
+                text=True,
+                timeout=PROBE_HELPER_TIMEOUT_SECONDS,
+                env={"PATH": os.defpath},
+            )
+        except subprocess.TimeoutExpired:
+            msg = (
+                "process count could not be measured: probe helper timed out after "
+                f"{PROBE_HELPER_TIMEOUT_SECONDS} s"
+            )
+            raise SandboxLimitError(msg) from None
+        except OSError as exc:
+            msg = f"process count could not be measured: probe helper could not be started ({exc})"
+            raise SandboxLimitError(msg) from exc
+        match = re.fullmatch(r"count=(\d+) hard=(-?\d+)", proc.stdout.strip())
+        if proc.returncode != 0 or match is None:
+            detail = proc.stderr.strip() or (
+                f"unexpected probe helper output {proc.stdout.strip()!r}"
+            )
+            msg = f"process count could not be measured: {detail}"
+            raise SandboxLimitError(msg)
+        count = int(match.group(1))
+        hard = int(match.group(2))
+        limit = count + NPROC_ALLOWANCE
+        if hard >= 0 and limit > hard:
+            msg = f"computed process limit {limit} exceeds the inherited hard limit {hard}"
+            raise SandboxLimitError(msg)
+        return limit, hard
 
     def _validate_command(self, command: str) -> None:
         if command not in _COMMAND_ALLOWLIST:
