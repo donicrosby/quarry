@@ -48,7 +48,7 @@
 - [x] 2.4 Workflow policy red: the policy assertion that the three named steps
   set `PYTHONWARNINGS=error` fails on main (no step sets it). Proof: pytest red
   on main, green after 3.4.
-- [ ] 2.5 Sandbox e2e red: run `tests/integration/test_e2e_temporal.py` under
+- [x] 2.5 Sandbox e2e red: run `tests/integration/test_e2e_temporal.py` under
   the policy overrides (`-o filterwarnings=error
   -o asyncio_default_fixture_loop_scope=function -p no:anyio`) before the
   preload, bounded with `-o timeout=90`: the first test hangs to pytest-timeout
@@ -67,7 +67,7 @@
   -p no:anyio"`; `asyncio_default_fixture_loop_scope = "function"`
   (design.md D1–D3). Proof: 2.1–2.3 green; the sample files run with zero
   warnings under the configuration alone.
-- [ ] 3.2 `src/quarry_workflows/__init__.py`: the commented preload
+- [x] 3.2 `src/quarry_workflows/__init__.py`: the commented preload
   `import quarry_models.credibility` at its sorted position in the import
   block, with the module-level explicit reference
   `_ = quarry_models.credibility` (design.md D4; no ignore comment in any
