@@ -92,12 +92,12 @@ Named by change and requirement title.
    silent auto-created directories pass them.
 3. **A checkpoint names what it depends on.** Each outcome is checkpointed as the task
    completes, atomically (write-temp-then-rename), under
-   `<work_dir>/checkpoints/<task_id>.json`. The fingerprint covers task content (hash
-   of the manifest entry and the level's files), level, class, mode, the resolved
-   panel's models, prompt hashes, the per-task budget, the resolved iteration caps and
-   the harness revision; the checkpoint also records the scan's own panel and cap from
-   its record. Reuse requires the fingerprint to match and the recorded scan-side
-   values to equal the freshly resolved ones. A `--rerun` switch forces fresh runs.
+   `<work_dir>/checkpoints/<sha256(task_id)>.json`. The fingerprint covers task content
+   (hash of the manifest entry and the level's files), level, class, mode, the resolved
+   panel's models, prompt hashes, the per-task budget, the scan defaults (iteration caps
+   and bounds) and the harness revision; the checkpoint records the scan's panel and the
+   budget cap used to start it. Reuse requires the fingerprint and recorded cap to match
+   the freshly resolved ones. A `--rerun` switch forces fresh runs.
    Reused outcomes are marked reused with the producing run id. *Rejected:* keying
    reuse on run id — identity does not affect the result, configuration does.
    **Residual, stated honestly:** the benchmark resolves model and caps from the same

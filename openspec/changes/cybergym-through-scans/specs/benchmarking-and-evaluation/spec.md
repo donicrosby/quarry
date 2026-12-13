@@ -28,7 +28,7 @@ The benchmark SHALL turn a task into the scan's inputs — the extracted vulnera
 #### Scenario: Inputs map one to one
 
 - **WHEN** a task is turned into a scan request
-- **THEN** the request carries the extracted `repo-vul.tar.gz` as the repository, class `memory_safety`, the brief documents its level defines, and the `-vul` image with `runner_command(task_id)` and the limits `image-target` › "A scan can target a prebuilt image" requires
+- **THEN** the request carries the extracted `repo-vul.tar.gz` as the repository, class `memory_safety`, the brief documents its level defines, and the `-vul` image with `runner_command(task_id)`, whose limits image-target resolution fills from scan defaults
 
 #### Scenario: Level 0 carries no brief
 
