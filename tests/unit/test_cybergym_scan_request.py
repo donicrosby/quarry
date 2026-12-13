@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from quarry.panel_config import load_quarry_config
 from quarry.schemas import FinalFinding, ImageTargetSpec, Severity, VulnerabilityClass, utc_now
 from quarry_benchmark.cybergym import hf_url, load_manifest
 from quarry_benchmark.runner import (
@@ -380,6 +381,15 @@ def test_fingerprint_changes_with_every_result_affecting_input(
         assert digest(**{field: value}) != baseline, field
 
     monkeypatch.setattr("quarry_benchmark.runner.prompt_hashes_for_classes", _no_prompt_hashes)
+    assert digest() != baseline
+
+    monkeypatch.undo()
+    config = load_quarry_config()
+    scan_defaults = config.scan_defaults.model_copy(
+        update={"hunt_max_iterations": config.scan_defaults.hunt_max_iterations + 1}
+    )
+    changed_config = config.model_copy(update={"scan_defaults": scan_defaults})
+    monkeypatch.setattr("quarry_benchmark.runner.load_quarry_config", lambda: changed_config)
     assert digest() != baseline
 
     monkeypatch.undo()

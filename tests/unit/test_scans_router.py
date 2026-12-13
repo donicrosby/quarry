@@ -595,6 +595,34 @@ async def test_scan_usage_reports_priced_unpriced_and_mixed(scan_api: ScanApiTes
     }
 
 
+async def test_scan_usage_marks_all_priced_invocations(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+    repository = QuarryRepository(scan_api.db_path)
+    now = datetime.now(UTC)
+    for invocation_id, cost in (("priced-one", 0.25), ("priced-two", 0.5)):
+        repository.save_model_invocation(
+            ModelInvocation(
+                id=invocation_id,
+                scan_id="scan-1",
+                workspace_id="local",
+                task_name="test",
+                role="hunt",
+                provider="mock",
+                model="mock/model",
+                token_input=10,
+                token_output=5,
+                estimated_cost=cost,
+                created_at=now,
+            )
+        )
+
+    response = await scan_api.client.get("/scans/scan-1/usage")
+
+    assert response.status_code == 200
+    assert response.json()["pricing"] == "priced"
+    assert response.json()["total_cost"] == 0.75
+
+
 async def test_scan_usage_marks_empty_invocations_unpriced(scan_api: ScanApiTestContext) -> None:
     seed_scan_database(scan_api.db_path)
 
