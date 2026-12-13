@@ -30,6 +30,16 @@ A scan SHALL be able to name a prebuilt container image as its live target throu
 - **WHEN** the argument vector contains zero or more than one `{input}` placeholder
 - **THEN** the submission is refused and the message names the placeholder rule
 
+#### Scenario: A reference carrying engine options or a path is refused
+
+- **WHEN** the image reference is dash-prefixed, equals-prefixed, carries whitespace, or is a filesystem path rather than a reference
+- **THEN** the submission is refused and the message names the reference rule (`name[:tag]`, `registry/name[:tag]` or `name@digest`), so no value but a reference can reach the container-engine argument vector
+
+#### Scenario: A well-formed reference in every accepted shape is admitted
+
+- **WHEN** the image reference is a bare name, a `name:tag`, a `registry/name:tag`, a `name@digest`, or the image id an ensure step resolves
+- **THEN** the specification is accepted and the reference is carried to the run unchanged
+
 #### Scenario: A URL target and an image target coexist
 
 - **WHEN** a scan names both a `target_url` and an image target

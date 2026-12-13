@@ -50,6 +50,7 @@ from quarry.schemas import (
     RedactionStatus,
     ResolvedImageTargetSpec,
     TargetInputCapture,
+    validate_image_reference,
 )
 from quarry_activities.fuzz import CrashClass, classify_result
 from quarry_activities.inputs import (
@@ -147,6 +148,12 @@ def ensure_target_image_impl(
     """
     if not image.strip():
         raise TargetImageError("image target requires a non-empty image reference")
+    try:
+        validate_image_reference(image)
+    except ValueError as exc:
+        # Fail closed before the engine is touched: a value outside the
+        # reference grammar would be parsed as an engine option or a path.
+        raise TargetImageError(str(exc)) from exc
     try:
         inspected = run_command(
             ["docker", "image", "inspect", "--format", "{{.Id}}", image],

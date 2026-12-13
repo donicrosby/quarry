@@ -23,6 +23,7 @@ from quarry.image_target import (
 from quarry.schemas import (
     IMAGE_TARGET_INPUT_PLACEHOLDER,
     ImageTargetSpec,
+    ResolvedImageTargetSpec,
     Scan,
     ScanProfile,
     ScanStatus,
@@ -137,6 +138,73 @@ def test_network_defaults_off_and_is_recorded_when_set() -> None:
     resolved = resolve_image_target_spec(_spec(network_enabled=True), **_DEFAULTS)
     assert resolved.network_enabled is True
     assert image_target_spec_from_resolved(resolved).network_enabled is True
+
+
+# ---------------------------------------------------------------------------
+# Only an image reference reaches the container-engine argument vector
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "--volume=/:/hostpwn:rw",
+        "--privileged",
+        "-v",
+        "=name:tag",
+        "/tmp/target.tar",
+        "name tag",
+        "python:3.12-slim ",
+        " registry/name:tag",
+        "name\t:tag",
+        "name@sha256:not-a-digest",
+        "registry.example.com:5000/",
+    ],
+)
+def test_a_value_that_is_not_an_image_reference_is_refused(image: str) -> None:
+    with pytest.raises(ValidationError, match="image reference"):
+        ImageTargetSpec(image=image, command=["/harness/run", IMAGE_TARGET_INPUT_PLACEHOLDER])
+
+
+@pytest.mark.parametrize("image", ["--privileged", "/tmp/target.tar", "name tag"])
+def test_the_resolved_model_refuses_the_same_shapes(image: str) -> None:
+    with pytest.raises(ValidationError, match="image reference"):
+        ResolvedImageTargetSpec(
+            image=image,
+            command=["/harness/run", IMAGE_TARGET_INPUT_PLACEHOLDER],
+            time_limit_seconds=10,
+            memory_limit="2g",
+            output_limit_bytes=1024,
+        )
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "busybox",
+        "python:3.12-slim",
+        "registry.example.com:5000/team/harness:latest",
+        "localhost:5000/harness",
+        "example/harness@sha256:" + "a" * 64,
+        "example/harness:latest@sha256:" + "b" * 64,
+        # The image id ``ensure-target-image`` resolves is a runnable reference.
+        "sha256:" + "c" * 64,
+    ],
+)
+def test_well_formed_references_are_accepted(image: str) -> None:
+    resolved = resolve_image_target_spec(
+        ImageTargetSpec(image=image, command=["/harness/run", IMAGE_TARGET_INPUT_PLACEHOLDER]),
+        **_DEFAULTS,
+    )
+    assert resolved.image == image
+
+
+def test_a_reference_carrying_a_container_option_names_the_reference_rule() -> None:
+    with pytest.raises(ValidationError) as caught:
+        ImageTargetSpec(image="--privileged", command=["/harness/run", "{input}"])
+    message = str(caught.value)
+    assert "image reference" in message
+    assert "option" in message or "path" in message
 
 
 def _target() -> Target:

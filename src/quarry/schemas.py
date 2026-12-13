@@ -788,6 +788,65 @@ IMAGE_TARGET_PULL_TIMEOUT_SECONDS = 1800
 #: benchmark verifier's per-command wait.
 IMAGE_TARGET_PROBE_TIMEOUT_SECONDS = 10
 
+#: Container-image reference grammar (the distribution/reference shape a
+#: container engine accepts): ``name[:tag][@digest]``, with an optional
+#: registry host (port allowed) ahead of the repository path. The image
+#: reference is a positional argument in an engine argv, so nothing outside
+#: this grammar is admitted — a leading ``-`` or ``=`` would be parsed as an
+#: option and a path would be opened as a local archive.
+_IMAGE_REFERENCE_PATTERN = re.compile(
+    r"^(?:"
+    r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
+    r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*"
+    r"|\[[0-9a-fA-F:]+\])(?::[0-9]+)?/"
+    r")?"
+    r"[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*"
+    r"(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*"
+    r"(?::[\w][\w.-]{0,127})?"
+    r"(?:@[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-fA-F]{32,})?"
+    r"$"
+)
+
+
+def validate_image_reference(value: str) -> str:
+    """Refuse anything that is not a container image reference.
+
+    The value is a positional argument in a container-engine argv: a
+    ``-``-prefixed value is parsed as an option (the next element becomes the
+    image), a ``=``-prefixed or path-shaped value is read as something else
+    entirely. Only the reference grammar is admitted, so a reference carrying
+    engine options, whitespace or a path never reaches the run vector. Accepted
+    shapes are ``name``, ``name:tag``, ``registry/name:tag``,
+    ``name@<digest>`` and their combinations — including the image id
+    ``<algo>:<hex>`` an ensure step resolves.
+    """
+    if not value or not value.strip():
+        msg = "image target requires a non-empty image reference"
+        raise ValueError(msg)
+    if value != value.strip() or any(char.isspace() for char in value):
+        msg = (
+            f"image target image reference {value!r} is not an image reference: "
+            "the reference rule allows no whitespace (name[:tag], "
+            "registry/name[:tag] or name@digest)"
+        )
+        raise ValueError(msg)
+    if value[0] in "-=/":
+        msg = (
+            f"image target image reference {value!r} is not an image reference: "
+            "a leading '-', '=' or '/' would be parsed as a container-engine "
+            "option or a local path, not an image (the reference rule is "
+            "name[:tag], registry/name[:tag] or name@digest)"
+        )
+        raise ValueError(msg)
+    if _IMAGE_REFERENCE_PATTERN.fullmatch(value) is None:
+        msg = (
+            f"image target image reference {value!r} is not an image reference: "
+            "the reference rule is name[:tag], registry/name[:tag] or "
+            "name@digest"
+        )
+        raise ValueError(msg)
+    return value
+
 
 class ImageTargetSpec(BaseModel):
     """A scan's prebuilt-image target, as submitted and recorded with the scan.
@@ -808,11 +867,8 @@ class ImageTargetSpec(BaseModel):
 
     @field_validator("image")
     @classmethod
-    def _reject_empty_image(cls, value: str) -> str:
-        if not value.strip():
-            msg = "image target requires a non-empty image reference"
-            raise ValueError(msg)
-        return value
+    def _require_image_reference(cls, value: str) -> str:
+        return validate_image_reference(value)
 
     @field_validator("command")
     @classmethod
@@ -851,6 +907,11 @@ class ResolvedImageTargetSpec(BaseModel):
     memory_limit: str
     output_limit_bytes: int
     network_enabled: bool = False
+
+    @field_validator("image")
+    @classmethod
+    def _require_image_reference(cls, value: str) -> str:
+        return validate_image_reference(value)
 
     @field_validator("time_limit_seconds")
     @classmethod
