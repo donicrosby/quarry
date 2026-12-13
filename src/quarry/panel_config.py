@@ -229,6 +229,12 @@ class ScanDefaultsConfig(BaseModel):
     # hunt -> validate -> (prove) -> trace; the loop halts sooner on
     # convergence (no new tasks) or budget exhaustion. Default 3 per ADR-022.
     max_coverage_rounds: int = 3
+    # Bounded post-loop forced pass for a requested class left at zero
+    # candidates (class-coverage-floor): the number of forced rounds the floor
+    # may run after the loop, at most one forced task per class per scan. A
+    # failed forced hunt may be retried while rounds remain; 1 never retries.
+    # Must stay >= 1 — the floor is a coverage guarantee, not an opt-in.
+    forced_class_hunt_max_rounds: int = Field(default=1, ge=1)
     # Rising-bar early-stop: a round must add at least
     # ``max(1, ceil(f * cumulative_findings))`` new distinct findings to justify
     # another round, so the bar climbs as the scan accumulates findings. Trades

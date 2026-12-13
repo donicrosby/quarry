@@ -291,10 +291,13 @@ def gapfill_impl(
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: list[str] | None = None,
     replay_mode: bool = False,
+    class_gaps: list[VulnerabilityClass] | None = None,
 ) -> list[AgentTask]:
     """Core gapfill implementation — callable from the activity and from tests.
 
     Returns a list of AgentTask with source='gapfill', built from real gaps only:
+    - Class-gap re-hunts: one class-scoped task per requested class the workflow
+      computed as a class gap (``class_gaps``) — deterministic, no model needed.
     - Hunter-reported coverage gaps (hunter_gaps).
     - Agent-identified gaps from run_agent_loop.
 
@@ -412,11 +415,40 @@ def gapfill_impl(
             invocations=client.invocations,
         )
 
-    # Merge hunter-reported gaps + agent gaps, deduped by (vuln_class, scope).
-    # Hunter gaps come first — they are concrete self-reports of what the
-    # first-pass hunters actually skipped. If both are empty, extra_tasks stays
-    # empty and no re-hunt round runs.
+    # Merge class-gap re-hunts + hunter-reported gaps + agent gaps, deduped by
+    # (vuln_class, scope). Class re-hunts lead the pass: the workflow computed
+    # them from the ledger accumulators (a requested class with zero candidates
+    # or none surviving), so they are directly actionable and cheaper to scope
+    # than free-form exploration. They are emitted deterministically even when
+    # the model proposes nothing.
+    from quarry_workflows.coverage_loop import class_rehunt_task_id
+
     extra_tasks: list[AgentTask] = []
+    existing_task_ids = {task.id for task in existing_tasks}
+    for vuln_class in class_gaps or []:
+        rehunt_id = class_rehunt_task_id(scan_id, vuln_class)
+        if rehunt_id in existing_task_ids:
+            continue  # once per requested class per scan
+        extra_tasks.append(
+            AgentTask(
+                id=rehunt_id,
+                scan_id=scan_id,
+                role="hunt",
+                task_name=f"class-rehunt-{vuln_class.value}",
+                task_prompt=(
+                    f"Class coverage gap: the scan has no surviving {vuln_class.value} "
+                    f"candidate. Re-hunt the whole repository for {vuln_class.value}: "
+                    "enumerate the class's sources, sinks, and trust boundaries, and "
+                    "report every candidate you can support with concrete evidence."
+                ),
+                vuln_class=vuln_class,
+                scope=".",
+                source="gapfill",
+                status="pending",
+                created_at=datetime.now(UTC),
+            )
+        )
+        seen.add((vuln_class, "."))
 
     for raw_gap in hunter_gaps or []:
         task = _hunter_gap_to_task(raw_gap, scan_id)
@@ -488,12 +520,18 @@ def gapfill_activity(
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: list[str] | None = None,
     replay_mode: bool = False,
+    class_gaps: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Temporal activity: enforce coverage floor and detect agentic gaps.
 
     *hunter_gaps* are coverage gaps the hunters self-reported (HunterGap dicts);
     they are turned into targeted re-hunt tasks alongside the coverage floor and
     the gapfill detection agent.
+
+    *class_gaps* are the requested classes the workflow computed as class gaps
+    (zero candidates, or no surviving candidate) from the ledger accumulators;
+    each gets one deterministic class-scoped re-hunt task, emitted ahead of the
+    model-proposed gaps and independently of the model result.
 
     *existing_findings* are compact summaries of findings already discovered, so
     gapfill avoids re-hunting (and re-reporting) vectors that are already covered.
@@ -533,6 +571,7 @@ def gapfill_activity(
             exploratory_injection_fraction,
             exploratory_gap_paths,
             replay_mode,
+            class_gaps,
         )
     finally:
         stop_heartbeat.set()
@@ -557,6 +596,7 @@ def _gapfill_activity_impl(
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: list[str] | None = None,
     replay_mode: bool = False,
+    class_gaps: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     if isinstance(ledger, dict):
         ledger = CoverageLedger.model_validate(ledger)
@@ -577,6 +617,13 @@ def _gapfill_activity_impl(
                 focused.append(VulnerabilityClass(vc_str))
     else:
         focused = list(ledger.vuln_classes_requested or [])
+
+    # Class gaps arrive as class values; unknown values are dropped (deny by
+    # default), matching the vuln_classes parsing above.
+    focused_class_gaps: list[VulnerabilityClass] = []
+    for vc_str in class_gaps or []:
+        with suppress(ValueError):
+            focused_class_gaps.append(VulnerabilityClass(vc_str))
 
     role_cfg = (
         RoleConfig.model_validate_json(panel_json)
@@ -615,6 +662,7 @@ def _gapfill_activity_impl(
         exploratory_injection_fraction=exploratory_injection_fraction,
         exploratory_gap_paths=exploratory_gap_paths,
         replay_mode=replay_mode,
+        class_gaps=focused_class_gaps,
     )
 
     persist_model_invocations(db_path, ledger.scan_id, client)

@@ -100,3 +100,81 @@ Hunt SHALL have a prompt template under `prompts/hunt/` for every member of the 
 
 - **WHEN** the xxe, file_upload, and csrf hunt templates are rendered with the standard hunt context
 - **THEN** rendering succeeds
+
+### Requirement: Gapfill-triggered class re-hunt
+
+A gapfill class re-hunt task SHALL carry the target class, `scope="."`,
+`source="gapfill"`, and the deterministic id
+`sha256("class-rehunt|<scan_id>|<class>")[:32]`. The hunt SHALL render the
+class's prompt template through `hunt_impl`'s per-class routing. Its candidates
+SHALL enter the next round's normal dedup, validation, and promotion path.
+
+#### Scenario: Re-hunt task is class-scoped and template-faithful
+
+- **WHEN** gapfill emits a re-hunt for class C and `hunt_impl` runs the task
+  with a mock model client
+- **THEN** the task carries `vuln_class=C`, `scope="."`, `source="gapfill"`,
+  `task_name="class-rehunt-<class>"`, and the deterministic id, and the recorded
+  invocation's `prompt_template_id` names C's template (`hunt/<class>`, or the
+  generic `hunt/hunt` fallback for a class without one)
+
+#### Scenario: Re-hunt candidates join the normal pipeline
+
+- **WHEN** the round after emission hunts the re-hunt task and it produces
+  candidates
+- **THEN** the candidates pass DEDUP and AGENTIC_VALIDATE like any hunt
+  candidate and carry `metadata.hunt_task_id` equal to the re-hunt task's id
+
+#### Scenario: Re-hunt task is persisted before the round that hunts it
+
+- **WHEN** the workflow emits a re-hunt task at the gapfill edge of round N
+- **THEN** `save_agent_task` persists it before round N+1 hunts it, with
+  `round_index` stamped N+1, and a resumed scan reloads it without re-emission
+
+### Requirement: Class-scoped forced hunt pass
+
+A forced hunt task SHALL carry the target class, `scope="."`,
+`source="forced-class-hunt"` (a new `AgentTask.source` value), and the
+deterministic id `sha256("forced-class-hunt|<scan_id>|<class>")[:32]`. The hunt
+SHALL render the class's prompt template through `hunt_impl`'s per-class
+routing. Its candidates SHALL take the forced round's normal dedup and
+validation path with no priority boost. Each requested class SHALL be forced at
+most once per scan.
+
+#### Scenario: Forced task shape and template
+
+- **WHEN** `build_forced_class_hunt_tasks` mints a task for class C and
+  `hunt_impl` runs it with a mock model client
+- **THEN** the task carries `vuln_class=C`, `scope="."`,
+  `source="forced-class-hunt"`, `task_name="forced-class-hunt-<class>"`, and the
+  deterministic id, and the recorded invocation's `prompt_template_id` names
+  C's template (`hunt/<class>`, or the generic `hunt/hunt` fallback for a class
+  without one)
+
+#### Scenario: Forced candidates are ordinary candidates
+
+- **WHEN** the forced round hunts the task and it produces candidates for C
+- **THEN** the candidates pass the same DEDUP and AGENTIC_VALIDATE path as
+  hunt-agent candidates, with no priority boost, and carry
+  `metadata.hunt_task_id` equal to the forced task's id
+
+#### Scenario: Default knob runs one forced round
+
+- **WHEN** `forced_class_hunt_max_rounds=1` and the forced hunt fails or yields
+  nothing
+- **THEN** exactly one forced round runs, no retry round follows, and the class
+  is marked honestly in the coverage accounting
+
+#### Scenario: Failed forced hunt retries only within the knob
+
+- **WHEN** `forced_class_hunt_max_rounds=2` and the first forced hunt fails
+- **THEN** a second forced round re-hunts the same task id, and no new task is
+  minted for C
+
+#### Scenario: Forced source reaches persistence and cell computation
+
+- **WHEN** a forced task is persisted and reloaded, and the final ledger's cells
+  are computed
+- **THEN** its `source` round-trips through `save_agent_task` /
+  `load_agent_tasks`, and `compute_cell_coverage` does not mark its cell
+  gapfill-hunted
