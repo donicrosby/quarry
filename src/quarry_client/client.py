@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from types import TracebackType
 from typing import Any, Self, cast
+from urllib.parse import quote
 
 import httpx
 
 from quarry.schemas import (
     BriefDocument,
+    AgentFeedAgent,
+    AgentFeedPage,
+    AgentFeedRow,
     CandidateFinding,
     FinalFinding,
     ImageTargetSpec,
@@ -34,6 +39,7 @@ class QuarryClient:
     ) -> None:
         self.base_url = base_url
         self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout, transport=transport)
+        self.last_agent_feed_seq = 0
 
     async def __aenter__(self) -> Self:
         return self
@@ -199,6 +205,72 @@ class QuarryClient:
         response = await self._client.get(f"/scans/{scan_id}/usage")
         response.raise_for_status()
         return _json_object(response)
+    async def list_scan_agents(self, scan_id: str) -> list[AgentFeedAgent]:
+        """List the agent logs recorded for a scan."""
+        response = await self._client.get(f"/scans/{scan_id}/agents")
+        response.raise_for_status()
+        return [AgentFeedAgent.model_validate(item) for item in _json_list(response)]
+
+    async def get_agent_feed_page(
+        self,
+        scan_id: str,
+        role: str,
+        instance_id: str,
+        *,
+        after_seq: int = 0,
+        limit: int = 200,
+    ) -> AgentFeedPage:
+        """Fetch a page of projected rows for one agent instance."""
+        path = _agent_feed_path(scan_id, role, instance_id)
+        response = await self._client.get(
+            path,
+            params={"after_seq": after_seq, "limit": limit},
+        )
+        response.raise_for_status()
+        return AgentFeedPage.model_validate(_json_object(response))
+
+    async def stream_agent_feed(
+        self,
+        scan_id: str,
+        role: str,
+        instance_id: str,
+        *,
+        after_seq: int | None = None,
+    ) -> AsyncIterator[AgentFeedRow]:
+        """Yield SSE feed rows and remember the last line sequence received."""
+        cursor = self.last_agent_feed_seq if after_seq is None else after_seq
+        self.last_agent_feed_seq = cursor
+        path = _agent_feed_path(scan_id, role, instance_id)
+        async with self._client.stream(
+            "GET",
+            path,
+            params={"after_seq": cursor},
+            headers={"Accept": "text/event-stream", "Last-Event-ID": str(cursor)},
+        ) as response:
+            response.raise_for_status()
+            frame_id: int | None = None
+            data_lines: list[str] = []
+            async for line in response.aiter_lines():
+                if line == "":
+                    row = _agent_feed_sse_row(frame_id, data_lines)
+                    if row is not None:
+                        self.last_agent_feed_seq = max(
+                            self.last_agent_feed_seq, frame_id or row.seq
+                        )
+                        yield row
+                    frame_id = None
+                    data_lines.clear()
+                elif line.startswith("id:"):
+                    try:
+                        frame_id = int(line.removeprefix("id:").strip())
+                    except ValueError:
+                        frame_id = None
+                elif line.startswith("data:"):
+                    data_lines.append(line.removeprefix("data:").strip())
+            row = _agent_feed_sse_row(frame_id, data_lines)
+            if row is not None:
+                self.last_agent_feed_seq = max(self.last_agent_feed_seq, frame_id or row.seq)
+                yield row
 
     async def poll_events(
         self,
@@ -256,6 +328,23 @@ def _required_json_list(payload: dict[str, Any], key: str) -> list[Any]:
     if not isinstance(value, list):
         raise ValueError(f"Expected '{key}' to be a JSON array")
     return cast(list[Any], value)
+
+
+def _agent_feed_path(scan_id: str, role: str, instance_id: str) -> str:
+    return (
+        f"/scans/{quote(scan_id, safe='')}/agents/"
+        f"{quote(role, safe='')}/{quote(instance_id, safe='')}/events"
+    )
+
+
+def _agent_feed_sse_row(frame_id: int | None, data_lines: list[str]) -> AgentFeedRow | None:
+    if not data_lines:
+        return None
+    payload = json.loads("\n".join(data_lines))
+    row = AgentFeedRow.model_validate(payload)
+    if frame_id is not None and frame_id != (row.updated_seq or row.seq):
+        raise ValueError("Agent feed SSE id does not match its row sequence")
+    return row
 
 
 def _parse_sse_data(data_lines: list[str]) -> dict[str, Any] | None:
