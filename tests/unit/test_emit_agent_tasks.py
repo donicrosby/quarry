@@ -88,6 +88,20 @@ def test_every_vuln_class_resolves_a_task_stub_from_registry() -> None:
         assert len(stub) > 20
 
 
+def test_memory_safety_fans_out_a_task_per_scope() -> None:
+    """Selecting memory_safety emits hunt tasks like any other class."""
+    arch_doc = _arch_doc_with_entry_points()
+
+    raw = emit_agent_tasks("scan-1", arch_doc.model_dump_json(), ["memory_safety"])
+    tasks = [AgentTask.model_validate(t) for t in raw]
+
+    assert tasks, "expected at least one memory_safety task"
+    for task in tasks:
+        assert task.vuln_class is VulnerabilityClass.MEMORY_SAFETY
+        assert task.task_name.startswith("hunt-memory_safety-")
+        assert task.task_prompt
+
+
 def test_task_stub_is_registry_backed_not_hardcoded() -> None:
     """Editing prompts/task/<class>.j2 must change the emitted task_prompt (no code dict)."""
     import quarry_activities.emit_agent_tasks as mod

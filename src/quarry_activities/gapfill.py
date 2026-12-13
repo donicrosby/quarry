@@ -24,9 +24,11 @@ from typing import Any
 from pydantic import BaseModel
 from temporalio import activity
 
+from quarry.operator_brief import brief_evidence_chunks, parse_operator_brief_json
 from quarry.panel_config import DEFAULT_PANEL, RoleConfig
 from quarry.schemas import (
     AgentTask,
+    BriefDocument,
     CoverageLedger,
     HunterGap,
     Provider,
@@ -290,6 +292,7 @@ def gapfill_impl(
     kb_root_index_key: str | None = None,
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: list[str] | None = None,
+    operator_brief: list[BriefDocument] | None = None,
     replay_mode: bool = False,
     class_gaps: list[VulnerabilityClass] | None = None,
 ) -> list[AgentTask]:
@@ -379,7 +382,7 @@ def gapfill_impl(
                 for f in (existing_findings or [])
             ],
             "kb_context": kb_context,
-            "evidence_chunks": [],
+            "evidence_chunks": brief_evidence_chunks(operator_brief, "gapfill"),
         },
     )
 
@@ -519,6 +522,7 @@ def gapfill_activity(
     kb_root_index_key: str | None = None,
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: list[str] | None = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
     class_gaps: list[str] | None = None,
 ) -> list[dict[str, Any]]:
@@ -570,6 +574,7 @@ def gapfill_activity(
             kb_root_index_key,
             exploratory_injection_fraction,
             exploratory_gap_paths,
+            operator_brief_json,
             replay_mode,
             class_gaps,
         )
@@ -595,6 +600,7 @@ def _gapfill_activity_impl(
     kb_root_index_key: str | None = None,
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: list[str] | None = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
     class_gaps: list[str] | None = None,
 ) -> list[dict[str, Any]]:
@@ -661,6 +667,7 @@ def _gapfill_activity_impl(
         kb_root_index_key=kb_root_index_key,
         exploratory_injection_fraction=exploratory_injection_fraction,
         exploratory_gap_paths=exploratory_gap_paths,
+        operator_brief=parse_operator_brief_json(operator_brief_json),
         replay_mode=replay_mode,
         class_gaps=focused_class_gaps,
     )

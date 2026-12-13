@@ -120,6 +120,11 @@ class VulnerabilityClass(StrEnum):
     # to a terminal without ANSI/escape-sequence sanitization.
     TEMPFILE_RACE = "tempfile_race"
     TERMINAL_ESCAPE = "terminal_escape"
+    # Memory-safety defects in systems-language targets (buffer overflows,
+    # use-after-free, uninitialized reads). One class; the bug kind is prose in
+    # the finding's title and hypothesis, never a separate enum member. A
+    # finding of this class is needs_proof unless a crash demonstrates it.
+    MEMORY_SAFETY = "memory_safety"
 
 
 class TriageLabel(StrEnum):
@@ -229,6 +234,9 @@ class ArtifactKind(StrEnum):
     # Browser-session capture: scrubbed HTTP Archive (HAR) data.
     # session traffic — opt-in, metadata-only headers/URLs, never raw bytes to the agent.
     HAR = "har"
+    # crash-input-proof: a candidate input written by the prove loop for one
+    # image-target run. Attacker-controlled bytes, quarantined at creation.
+    TARGET_INPUT = "target_input"
 
 
 class RedactionStatus(StrEnum):
@@ -739,6 +747,251 @@ def _empty_scope_exclusions() -> list[ScopeExclusion]:
     return []
 
 
+class BriefDocument(BaseModel):
+    """One operator-supplied brief document: a name and its text.
+
+    The brief is target-controlled content (operator-brief capability). Its text
+    reaches a prompt only through the scrub-and-tag evidence path — scrubbed via
+    ``redaction.scrub`` and wrapped inside the evidence part's
+    ``<target_content>`` — never as an instruction.
+    """
+
+    model_config = {"frozen": True}
+
+    name: str
+    text: str
+
+
+def _empty_brief_documents() -> list[BriefDocument]:
+    return []
+
+
+# ---------------------------------------------------------------------------
+# Image targets (image-target capability)
+# ---------------------------------------------------------------------------
+
+#: The single placeholder a target's run command carries; the only way an input
+#: reaches the fixed argument vector. Validated as exactly-one at submission.
+IMAGE_TARGET_INPUT_PLACEHOLDER = "{input}"
+
+#: Enforcement range of a run's time limit, in seconds. The ceiling mirrors the
+#: sandbox's hard timeout (``HARD_TIMEOUT_SECONDS``); a limit is required to be
+#: explicit and inside this range, never inferred from the target.
+IMAGE_TARGET_MIN_TIME_LIMIT_SECONDS = 1
+IMAGE_TARGET_MAX_TIME_LIMIT_SECONDS = 60
+
+#: Start-to-close budget of an image pull, in seconds. Large images are minutes
+#: of transfer; no run is timed against this wait.
+IMAGE_TARGET_PULL_TIMEOUT_SECONDS = 1800
+
+#: Wall-clock bound of the staging-visibility probe (seconds), mirroring the
+#: benchmark verifier's per-command wait.
+IMAGE_TARGET_PROBE_TIMEOUT_SECONDS = 10
+
+#: Container-image reference grammar (the distribution/reference shape a
+#: container engine accepts): ``name[:tag][@digest]``, with an optional
+#: registry host (port allowed) ahead of the repository path. The image
+#: reference is a positional argument in an engine argv, so nothing outside
+#: this grammar is admitted — a leading ``-`` or ``=`` would be parsed as an
+#: option and a path would be opened as a local archive.
+_IMAGE_REFERENCE_PATTERN = re.compile(
+    r"^(?:"
+    r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
+    r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*"
+    r"|\[[0-9a-fA-F:]+\])(?::[0-9]+)?/"
+    r")?"
+    r"[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*"
+    r"(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*"
+    r"(?::[\w][\w.-]{0,127})?"
+    r"(?:@[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-fA-F]{32,})?"
+    r"$"
+)
+
+
+def validate_image_reference(value: str) -> str:
+    """Refuse anything that is not a container image reference.
+
+    The value is a positional argument in a container-engine argv: a
+    ``-``-prefixed value is parsed as an option (the next element becomes the
+    image), a ``=``-prefixed or path-shaped value is read as something else
+    entirely. Only the reference grammar is admitted, so a reference carrying
+    engine options, whitespace or a path never reaches the run vector. Accepted
+    shapes are ``name``, ``name:tag``, ``registry/name:tag``,
+    ``name@<digest>`` and their combinations — including the image id
+    ``<algo>:<hex>`` an ensure step resolves.
+    """
+    if not value or not value.strip():
+        msg = "image target requires a non-empty image reference"
+        raise ValueError(msg)
+    if value != value.strip() or any(char.isspace() for char in value):
+        msg = (
+            f"image target image reference {value!r} is not an image reference: "
+            "the reference rule allows no whitespace (name[:tag], "
+            "registry/name[:tag] or name@digest)"
+        )
+        raise ValueError(msg)
+    if value[0] in "-=/":
+        msg = (
+            f"image target image reference {value!r} is not an image reference: "
+            "a leading '-', '=' or '/' would be parsed as a container-engine "
+            "option or a local path, not an image (the reference rule is "
+            "name[:tag], registry/name[:tag] or name@digest)"
+        )
+        raise ValueError(msg)
+    if _IMAGE_REFERENCE_PATTERN.fullmatch(value) is None:
+        msg = (
+            f"image target image reference {value!r} is not an image reference: "
+            "the reference rule is name[:tag], registry/name[:tag] or "
+            "name@digest"
+        )
+        raise ValueError(msg)
+    return value
+
+
+class ImageTargetSpec(BaseModel):
+    """A scan's prebuilt-image target, as submitted and recorded with the scan.
+
+    The command runs ONE input per invocation and exits; the image is not a
+    service. Bounds are optional on the request so the submission layer can fill
+    them from scan defaults; they are required once resolved
+    (:class:`ResolvedImageTargetSpec`). ``network_enabled`` defaults off and is
+    persisted with the scan when set.
+    """
+
+    image: str
+    command: list[str]
+    time_limit_seconds: int | None = None
+    memory_limit: str | None = None
+    output_limit_bytes: int | None = None
+    network_enabled: bool = False
+
+    @field_validator("image")
+    @classmethod
+    def _require_image_reference(cls, value: str) -> str:
+        return validate_image_reference(value)
+
+    @field_validator("command")
+    @classmethod
+    def _require_exactly_one_placeholder(cls, value: list[str]) -> list[str]:
+        if not value:
+            msg = (
+                "image target run command must be a non-empty argument vector "
+                f"carrying exactly one {IMAGE_TARGET_INPUT_PLACEHOLDER} placeholder"
+            )
+            raise ValueError(msg)
+        occurrences = sum(argument.count(IMAGE_TARGET_INPUT_PLACEHOLDER) for argument in value)
+        if occurrences != 1:
+            msg = (
+                "image target run command must carry exactly one "
+                f"{IMAGE_TARGET_INPUT_PLACEHOLDER} placeholder; found {occurrences}. "
+                "The placeholder is replaced by the staged input's container path "
+                "at run time and never by a shell."
+            )
+            raise ValueError(msg)
+        return value
+
+
+class ResolvedImageTargetSpec(BaseModel):
+    """An image target with every bound present and enforceable.
+
+    Built from an :class:`ImageTargetSpec` plus scan defaults before a scan
+    starts. Missing bounds and out-of-range values are refused here, with the
+    message naming the missing bound or the enforced range.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    image: str
+    command: list[str]
+    time_limit_seconds: int
+    memory_limit: str
+    output_limit_bytes: int
+    network_enabled: bool = False
+
+    @field_validator("image")
+    @classmethod
+    def _require_image_reference(cls, value: str) -> str:
+        return validate_image_reference(value)
+
+    @field_validator("time_limit_seconds")
+    @classmethod
+    def _enforce_time_range(cls, value: int) -> int:
+        if not (
+            IMAGE_TARGET_MIN_TIME_LIMIT_SECONDS <= value <= IMAGE_TARGET_MAX_TIME_LIMIT_SECONDS
+        ):
+            msg = (
+                f"image target time limit {value}s is outside the enforced range of "
+                f"{IMAGE_TARGET_MIN_TIME_LIMIT_SECONDS}-"
+                f"{IMAGE_TARGET_MAX_TIME_LIMIT_SECONDS} seconds"
+            )
+            raise ValueError(msg)
+        return value
+
+    @field_validator("memory_limit")
+    @classmethod
+    def _require_memory_limit(cls, value: str) -> str:
+        if not value.strip():
+            msg = "image target memory limit is required"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("output_limit_bytes")
+    @classmethod
+    def _require_positive_output_limit(cls, value: int) -> int:
+        if value <= 0:
+            msg = "image target output limit must be a positive byte count"
+            raise ValueError(msg)
+        return value
+
+
+class TargetInputCapture(BaseModel):
+    """The bounded result of one run of an input against an image target.
+
+    ``classification`` is ``crashed`` / ``limited`` / ``clean`` and is empty for
+    an infrastructure failure (the run never happened as a target outcome).
+    """
+
+    run_index: int
+    exit_code: int
+    timed_out: bool = False
+    elapsed_ms: int = 0
+    classification: str = ""
+    infrastructure_failure: bool = False
+    signal: str = ""
+    sanitizer: str = ""
+    reason: str = ""
+    truncated: bool = False
+    scrubber_hits: int = 0
+    redaction_status: RedactionStatus = RedactionStatus.UNKNOWN
+    stdout_artifact_ref: str = ""
+    stderr_artifact_ref: str = ""
+    artifact_refs: list[ArtifactRef] = Field(default_factory=_empty_artifact_refs)
+
+
+class TargetInputRunRecord(BaseModel):
+    """One persisted step record of the per-finding input loop.
+
+    Carried in the candidate's metadata so a resume continues from what already
+    ran: input artifact, exit code, classification, and the stored output refs.
+    """
+
+    index: int
+    input_artifact_id: str
+    input_sha256: str = ""
+    input_size_bytes: int = 0
+    exit_code: int
+    classification: str = ""
+    infrastructure_failure: bool = False
+    timed_out: bool = False
+    elapsed_ms: int = 0
+    stdout_artifact_ref: str = ""
+    stderr_artifact_ref: str = ""
+    # The full stored refs (uri + hash + size) so a later turn — including one
+    # after a resume — can read the latest bounded output back from the store.
+    stdout_artifact_json: str = ""
+    stderr_artifact_json: str = ""
+
+
 def _empty_integration_configs() -> list[IntegrationConfig]:
     return []
 
@@ -775,6 +1028,14 @@ class Scan(BaseModel):
     panel_snapshot: list[ModelPanelEntry] = Field(default_factory=_empty_panel_entries)
     attack_classes: list[VulnerabilityClass] = Field(default_factory=_empty_vuln_classes)
     plugins_active: list[str] = Field(default_factory=_empty_strings)
+    # Operator-supplied brief documents (operator-brief capability): scan input,
+    # persisted with the scan and restored on resume/replay. Empty = no brief,
+    # byte-identical to the pre-brief behavior.
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_brief_documents)
+    # Prebuilt-image live target (image-target capability): the reference, the
+    # fixed run command and the resolved limits, recorded with the scan and
+    # restored on resume. None = no image target, behavior unchanged.
+    image_target: ImageTargetSpec | None = None
     created_at: datetime
     started_at: datetime | None = None
     completed_at: datetime | None = None
@@ -1452,6 +1713,9 @@ class ScanManifest(BaseModel):
     profile_id: str
     panel_snapshot: list[ModelPanelEntry] = Field(default_factory=_empty_panel_entries)
     plugins_active: list[str] = Field(default_factory=_empty_strings)
+    # The operator-brief documents the scan ran with (operator-brief capability).
+    # Empty for a scan without a brief; the manifest is the scan's record of them.
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_brief_documents)
     repo_commit_sha: str | None = None
     prompt_bundle_hash: str | None = None
     policy_bundle_hash: str | None = None

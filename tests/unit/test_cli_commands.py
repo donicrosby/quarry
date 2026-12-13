@@ -51,6 +51,7 @@ class FakeQuarryClient:
         live_prove_enabled: bool = False,
         auth_profiles_json: str | None = None,
         plugins_active: list[str] | None = None,
+        image_target: Any = None,
     ) -> dict[str, str]:
         if self.connect_error_on == "start":
             raise httpx.ConnectError("server unavailable")
@@ -59,12 +60,14 @@ class FakeQuarryClient:
         type(self).last_repo_url = repo_url
         type(self).last_auth_profiles_json = auth_profiles_json
         type(self).last_plugins_active = plugins_active
+        type(self).last_image_target = image_target
         return self.start_response
 
     last_vuln_classes: ClassVar[list[VulnerabilityClass] | None] = None
     last_repo_url: ClassVar[str | None] = None
     last_auth_profiles_json: ClassVar[str | None] = None
     last_plugins_active: ClassVar[list[str] | None] = None
+    last_image_target: ClassVar[Any] = None
 
     async def start_diff_scan(
         self,

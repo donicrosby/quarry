@@ -62,6 +62,7 @@ PROOF_ARTIFACT_KINDS: frozenset[ArtifactKind] = frozenset(
         ArtifactKind.TOOL_STDERR,
         ArtifactKind.HTTP_RESPONSE,
         ArtifactKind.EVIDENCE,
+        ArtifactKind.TARGET_INPUT,
     }
 )
 
@@ -137,6 +138,7 @@ def artifact_size_limit(kind: ArtifactKind, *, settings: QuarrySettings | None =
         ArtifactKind.TOOL_STDERR: resolved.quarantine_max_tool_output_bytes,
         ArtifactKind.HTTP_RESPONSE: resolved.quarantine_max_http_response_bytes,
         ArtifactKind.CODE_SNIPPET: resolved.quarantine_max_code_snippet_bytes,
+        ArtifactKind.TARGET_INPUT: resolved.quarantine_max_target_input_bytes,
     }
     return per_kind.get(kind, resolved.quarantine_max_artifact_bytes)
 

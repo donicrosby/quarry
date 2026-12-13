@@ -23,6 +23,7 @@ from temporalio.exceptions import is_cancelled_exception
 # load" determinism warning.
 from quarry.egress import build_egress_policy, build_prove_sandbox_policy
 from quarry.fingerprints import compute_fingerprint as _compute_fingerprint
+from quarry.image_target import image_target_spec_from_resolved
 from quarry.panel_config import ModelTier as _ModelTier
 from quarry.panel_config import RoleConfig as _RoleConfig
 from quarry.schemas import (
@@ -34,6 +35,7 @@ from quarry.schemas import (
     AuthzMatrixEndpoint,
     AuthzMatrixPersona,
     AuthzMatrixResult,
+    BriefDocument,
     CallGraph,
     CandidateFinding,
     EntryPoint,
@@ -53,6 +55,7 @@ from quarry.schemas import (
     RedactionStatus,
     Report,
     RepositorySnapshot,
+    ResolvedImageTargetSpec,
     SandboxExecCapture,
     Scan,
     ScanManifest,
@@ -65,6 +68,7 @@ from quarry.schemas import (
     Target,
     TargetAuthorization,
     TargetEndpoint,
+    TargetInputCapture,
     Trace,
     TriageLabel,
     VulnerabilityClass,
@@ -103,6 +107,7 @@ from quarry_activities.inputs import (
     RenderReportOutput,
     SandboxExecActivityInput,
     ScanSecretsInput,
+    TargetInputRunInput,
     ValidateCandidateInput,
     WriteHandoffArtifactsInput,
     WriteHandoffArtifactsOutput,
@@ -198,10 +203,23 @@ from quarry_workflows.coverage_stage import (  # noqa: F401
 from quarry_workflows.coverage_stage import (  # noqa: F401
     skipped_task_records as skipped_task_records,
 )
+from quarry_workflows.crash_input_stage import (
+    NO_IMAGE_TARGET_REASON,
+    OUTCOME_PROVED,
+    CrashInputLoopResult,
+    route_memory_safety,
+    run_crash_input_loop,
+)
 from quarry_workflows.exploitation_loop import (
     build_request_spec,
     evaluate_exploit_success,
     exploit_chain_to_candidate,
+)
+from quarry_workflows.image_target_stage import (
+    ensure_image_ready,
+    image_staging_root_for,
+    pin_image_reference,
+    prove_staging_visibility,
 )
 
 # Explicit re-exports (back-compat): promotion machinery moved to
@@ -330,6 +348,22 @@ def _empty_run_vuln_classes() -> list[VulnerabilityClass]:
     return []
 
 
+def _empty_run_operator_brief() -> list[BriefDocument]:
+    return []
+
+
+def _operator_brief_json(scan: Scan) -> str | None:
+    """Serialise the scan's persisted brief for an activity argument.
+
+    The brief is restored from the persisted Scan (so a resumed workflow hands
+    the same documents to its roles); ``None`` when there is no brief keeps the
+    activity's default and the pre-brief behavior.
+    """
+    if not scan.operator_brief:
+        return None
+    return json.dumps([document.model_dump(mode="json") for document in scan.operator_brief])
+
+
 def _empty_panel_entries() -> list[ModelPanelEntry]:
     return []
 
@@ -359,6 +393,10 @@ class RunScanInput(BaseModel):
     repo_url: str | None = None
     resume: bool = False
     vuln_classes: list[VulnerabilityClass] = Field(default_factory=_empty_run_vuln_classes)
+    # Operator-supplied brief documents (operator-brief capability). Carried onto
+    # the persisted Scan, restored from it on resume, and handed to the roles
+    # that may use it. Empty = no brief.
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_run_operator_brief)
     # Typosquat name patterns for the pre-recon dependency-manifest scanner
     # (resolved from QuarrySettings outside the workflow). Empty = no-op.
     typosquat_patterns: list[str] = Field(default_factory=_empty_typosquat_patterns)
@@ -484,6 +522,17 @@ class RunScanInput(BaseModel):
     # quarry.toml [scan_defaults].plugins_active at the API layer. Empty by
     # default — context injectors are disabled unless explicitly named.
     plugins_active: list[str] = Field(default_factory=_empty_run_plugins_active)
+    # Prebuilt-image live target (image-target capability), already resolved to
+    # a complete, in-range specification by the submission layer. None = no
+    # image target; every image-target stage is skipped and behavior is
+    # unchanged.
+    image_target: ResolvedImageTargetSpec | None = None
+    # Root a run input is staged under, where the container daemon can read it.
+    # Empty = ``<output_dir>/image-target-runs`` (resolved in the workflow).
+    image_staging_root: str = ""
+    # Runs-per-finding cap for the crash-input proof loop (crash-input-proof
+    # capability), resolved from quarry.toml [scan_defaults].
+    crash_input_max_runs: int = 20
 
 
 class RunScanResult(BaseModel):
@@ -665,6 +714,12 @@ class RunScanWorkflow:
                 created_at=created_at,
                 budget_cap_usd=scan_input.budget_cap_usd,
                 panel_snapshot=panel_entries,
+                operator_brief=list(scan_input.operator_brief),
+                image_target=(
+                    image_target_spec_from_resolved(scan_input.image_target)
+                    if scan_input.image_target is not None
+                    else None
+                ),
                 metadata={
                     "repo_path": repo_path,
                     "target_url": scan_input.target_url,
@@ -715,6 +770,31 @@ class RunScanWorkflow:
                 "repo.cloned",
                 {"commit_sha": origin_commit_sha},
             )
+
+        # ── Image target: present before anything timed runs ─────────────────
+        # A pull is never timed against a run: presence is established (and the
+        # digest actually used recorded with the scan) before the first timed or
+        # scored step, and re-confirmed on every resume.
+        async def _stage_persist(operation: str, payload: dict[str, Any]) -> object:
+            return await _persist_scan_state(scan_input.db_path, operation, payload)
+
+        async def _stage_event(event_type: str, payload: dict[str, str]) -> None:
+            await _append_workflow_event(scan_input.db_path, scan.id, event_type, payload)
+
+        if scan_input.image_target is not None:
+            presence = await ensure_image_ready(
+                image=scan_input.image_target.image,
+                scan_id=scan.id,
+                execute_activity=workflow.execute_activity,
+                persist_state=_stage_persist,
+                append_event=_stage_event,
+                retry_policy=self._retry_policy,
+            )
+            # Runs execute the exact bytes presence resolved, never the mutable
+            # tag; every round's crash-input dispatch is pinned to this id.
+            image_run_reference = presence.image_id
+        else:
+            image_run_reference = ""
 
         scan_manifest = await self._record_manifest(scan_input, scan)
 
@@ -1279,6 +1359,7 @@ class RunScanWorkflow:
                 proof_artifacts,
                 hunter_gaps,
                 traced_finding_ids,
+                image_run_reference=image_run_reference,
             )
 
             hunted_cells.update(cell_key(t) for t in round_tasks)
@@ -1395,6 +1476,7 @@ class RunScanWorkflow:
                                 kb_root_index_key,
                                 scan_input.exploratory_injection_fraction,
                                 exploratory_gap_paths_for_pass,
+                                _operator_brief_json(scan),
                                 False,  # replay_mode
                                 [vc.value for vc in class_gap_classes],
                             ],
@@ -2350,6 +2432,7 @@ class RunScanWorkflow:
         proof_artifacts: list[ProofArtifact],
         hunter_gaps: list[dict[str, Any]],
         traced_finding_ids: set[str],
+        image_run_reference: str = "",
     ) -> _RoundOutcome:
         """Run one ADR-022 round: hunt -> validate -> dedup -> (prove) -> trace.
 
@@ -2365,6 +2448,17 @@ class RunScanWorkflow:
         needs_proof_new_start = len(needs_proof_findings)
         gaps_new_start = len(hunter_gaps)
         failed_task_ids: list[str] = []
+        image_staging_root = (
+            image_staging_root_for(
+                output_dir=scan_input.output_dir,
+                configured_root=scan_input.image_staging_root,
+            )
+            if scan_input.image_target is not None
+            else ""
+        )
+
+        async def _round_event(event_type: str, payload: dict[str, str]) -> None:
+            await _append_workflow_event(scan_input.db_path, scan.id, event_type, payload)
 
         # ── HUNT stage ───────────────────────────────────────────────────────
         # Focus + exclusion drops happen here in workflow code (deterministic).
@@ -2394,21 +2488,9 @@ class RunScanWorkflow:
             await _persist_scan_stage(scan_input.db_path, scan.id, "HUNT")
         else:
             self._current_stage = "HUNT"
-            # Drop 1: focus guard (structural enforcement of --focus)
-            focused_tasks = [
-                t
-                for t in round_tasks
-                if t.vuln_class is not None and t.vuln_class in scan.profile.vuln_classes
-            ]
-            # Drop 2: exclusion guard (always wins over focus)
-            excluded_classes = {
-                exc.value for exc in scan.profile.scope_exclusions if exc.kind == "vuln_class"
-            }
-            runnable_tasks = [
-                t
-                for t in focused_tasks
-                if t.vuln_class is not None and t.vuln_class.value not in excluded_classes
-            ]
+            # Focus guard, then the exclusion guard (an exclusion always wins
+            # over focus). Shared with tests as a pure helper.
+            runnable_tasks = select_runnable_hunt_tasks(round_tasks, scan.profile)
 
             max_concurrent = scan_input.hunt_max_concurrent
             semaphore = asyncio.Semaphore(max_concurrent)
@@ -2432,6 +2514,7 @@ class RunScanWorkflow:
                             scan_input.scan_seed,
                             artifact_root,
                             kb_root_index_key or task.kb_root_index_key,
+                            _operator_brief_json(scan),
                         ],
                         start_to_close_timeout=timedelta(hours=4),
                         heartbeat_timeout=timedelta(minutes=3),
@@ -3476,8 +3559,47 @@ class RunScanWorkflow:
                 # prioritized order, deterministic replay). The attempt loop
                 # itself — PROVE_MAX_ATTEMPTS with prior-attempt feedback — is
                 # unchanged from the serial flow; only its concurrency changed.
-                prove_targets = prioritize_by_live_verdict(filter_needs_proof(round_needs_proof))
+                prove_candidates = prioritize_by_live_verdict(filter_needs_proof(round_needs_proof))
+                # Memory safety proves through the image target's input loop; a
+                # scan without one keeps such a finding needs-proof rather than
+                # spending a generic attempt on a proof standard that path cannot
+                # satisfy. Every other class keeps the generic attempt loop.
+                image_target = scan_input.image_target
+                crash_input_targets: list[CandidateFinding] = []
+                prove_targets: list[CandidateFinding] = []
+                for candidate in prove_candidates:
+                    routing = route_memory_safety(
+                        candidate, has_image_target=image_target is not None
+                    )
+                    if routing == "crash_input":
+                        crash_input_targets.append(candidate)
+                    elif routing == "needs_proof_without_image":
+                        await _append_workflow_event(
+                            scan_input.db_path,
+                            scan.id,
+                            "crash_input.no_image_target",
+                            {
+                                "finding_id": candidate.id,
+                                "reason": NO_IMAGE_TARGET_REASON,
+                            },
+                        )
+                    else:
+                        prove_targets.append(candidate)
                 prove_semaphore = asyncio.Semaphore(max(1, scan_input.prove_max_concurrent))
+                image_run_egress_json = build_egress_policy(
+                    allowed_hosts=scan_input.allowed_hosts
+                ).model_dump_json()
+
+                if crash_input_targets:
+                    # Prove the staging root is visible before the first input
+                    # run; an invisible root fails the scan naming the
+                    # requirement, and no run or result exists yet.
+                    await prove_staging_visibility(
+                        staging_root=image_staging_root,
+                        scan_id=scan.id,
+                        execute_activity=workflow.execute_activity,
+                        retry_policy=self._retry_policy,
+                    )
 
                 async def _prove_one_finding(
                     finding: CandidateFinding,
@@ -3532,6 +3654,7 @@ class RunScanWorkflow:
                                         prior_attempts or None,
                                         artifact_root,
                                         _canary_token,
+                                        _operator_brief_json(scan),
                                     ],
                                     start_to_close_timeout=timedelta(hours=2),
                                     heartbeat_timeout=timedelta(minutes=3),
@@ -3699,10 +3822,153 @@ class RunScanWorkflow:
                             failure=None,
                         )
 
+                async def _run_crash_input_finding(
+                    finding: CandidateFinding,
+                ) -> CrashInputLoopResult:
+                    """Run one memory-safety finding's input loop under the semaphore."""
+                    if image_target is None:
+                        msg = "crash-input loop requires an image target"
+                        raise RuntimeError(msg)
+                    target_spec = image_target
+                    # The run executes the exact bytes the ensure step resolved,
+                    # never the mutable tag. The model-facing reference stays
+                    # the submitted one.
+                    run_target_spec = pin_image_reference(target_spec, image_id=image_run_reference)
+                    async with prove_semaphore:
+
+                        async def dispatch_turn(
+                            records: list[Any], runs_used: int
+                        ) -> dict[str, Any]:
+                            raw = await workflow.execute_activity(
+                                "crash-input-turn",
+                                args=[
+                                    finding.model_dump(mode="json"),
+                                    repo_path,
+                                    scan.id,
+                                    target_spec.image,
+                                    [record.model_dump(mode="json") for record in records],
+                                    runs_used,
+                                    scan_input.crash_input_max_runs,
+                                    artifact_root,
+                                    prove_panel_json,
+                                    pv_budget_remaining,
+                                    scan_input.db_path,
+                                    20,
+                                    scan_input.scan_seed,
+                                    _operator_brief_json(scan),
+                                    artifact_root,
+                                ],
+                                start_to_close_timeout=timedelta(hours=2),
+                                heartbeat_timeout=timedelta(minutes=3),
+                                retry_policy=RetryPolicy(maximum_attempts=1),
+                            )
+                            return cast("dict[str, Any]", raw)
+
+                        async def dispatch_run(
+                            input_ref: ArtifactRef, run_index: int
+                        ) -> dict[str, Any]:
+                            raw = await workflow.execute_activity(
+                                "target-input-run",
+                                args=[
+                                    TargetInputRunInput(
+                                        scan_id=scan.id,
+                                        candidate_finding_id=finding.id,
+                                        run_index=run_index,
+                                        image_target_json=run_target_spec.model_dump_json(),
+                                        input_artifact_json=input_ref.model_dump_json(),
+                                        artifact_store_path=artifact_root,
+                                        staging_root=image_staging_root,
+                                        egress_policy_json=image_run_egress_json,
+                                    )
+                                ],
+                                start_to_close_timeout=timedelta(minutes=5),
+                                heartbeat_timeout=timedelta(minutes=2),
+                                retry_policy=RetryPolicy(maximum_attempts=1),
+                            )
+                            payload = cast("object", raw)
+                            if isinstance(payload, dict):
+                                return cast("dict[str, Any]", payload)
+                            return TargetInputCapture.model_validate(payload).model_dump(
+                                mode="json"
+                            )
+
+                        async def persist_candidate(candidate: CandidateFinding) -> None:
+                            await _persist_scan_state(
+                                scan_input.db_path,
+                                "save_candidate_finding",
+                                {"finding": _model_json_dict(candidate)},
+                            )
+
+                        async def persist_final(final: FinalFinding) -> None:
+                            await _persist_scan_state(
+                                scan_input.db_path,
+                                "save_final_finding",
+                                {"finding": _model_json_dict(final)},
+                            )
+
+                        return await run_crash_input_loop(
+                            finding=finding,
+                            scan_id=scan.id,
+                            max_runs=scan_input.crash_input_max_runs,
+                            dispatch_turn=dispatch_turn,
+                            dispatch_run=dispatch_run,
+                            persist_candidate=persist_candidate,
+                            persist_final=persist_final,
+                            append_event=_round_event,
+                            now=workflow.now,
+                        )
+
                 # return_exceptions=True: the worker closures already capture
                 # their own failures; this is a second belt-and-braces layer so
                 # a bug in the closure itself degrades to a per-finding event
                 # instead of failing the scan (scan-stage-fanout pattern).
+                crash_results = (
+                    await asyncio.gather(
+                        *[_run_crash_input_finding(f) for f in crash_input_targets],
+                        return_exceptions=True,
+                    )
+                    if crash_input_targets
+                    else []
+                )
+                for target_finding, crash_result in zip(
+                    crash_input_targets, crash_results, strict=True
+                ):
+                    if isinstance(crash_result, BaseException):
+                        await _append_workflow_event(
+                            scan_input.db_path,
+                            scan.id,
+                            "prove.failed",
+                            {
+                                "finding_id": target_finding.id,
+                                "error": _describe_failure(crash_result),
+                            },
+                        )
+                        continue
+                    # Sync the accumulator so later stages see the run records
+                    # (and the PROVED status) the loop persisted.
+                    for idx, existing in enumerate(candidate_findings):
+                        if existing.id == crash_result.candidate.id:
+                            candidate_findings[idx] = crash_result.candidate
+                            break
+                    if crash_result.final_finding is not None:
+                        final_findings.append(crash_result.final_finding)
+                    if crash_result.proof_artifact is not None:
+                        proof_artifacts.append(crash_result.proof_artifact)
+                    if crash_result.outcome == OUTCOME_PROVED:
+                        # Proven is no longer needs-proof: the report must not
+                        # list the finding in both sections.
+                        needs_proof_findings[:] = [
+                            item for item in needs_proof_findings if item.id != target_finding.id
+                        ]
+                    await _append_workflow_event(
+                        scan_input.db_path,
+                        scan.id,
+                        "prove.verdict",
+                        {
+                            "finding_id": target_finding.id,
+                            "verdict": crash_result.outcome,
+                        },
+                    )
                 prove_results = await asyncio.gather(
                     *[_prove_one_finding(f) for f in prove_targets],
                     return_exceptions=True,
@@ -4181,6 +4447,7 @@ class RunScanWorkflow:
                 profile_id=scan.profile.id,
                 repo_path=scan_input.repo_path,
                 plugins_active=tuple(scan.profile.plugins_active),
+                operator_brief=list(scan.operator_brief),
             ),
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=self._retry_policy,
@@ -5576,6 +5843,34 @@ def split_hunt_result(result: object) -> tuple[list[dict[str, Any]], list[dict[s
     if isinstance(result, list):
         return cast(list[dict[str, Any]], result), []
     return [], []
+
+
+def select_runnable_hunt_tasks(tasks: list[AgentTask], profile: ScanProfile) -> list[AgentTask]:
+    """Apply the HUNT stage's two structural guards to a round's tasks.
+
+    Drop 1 (focus guard): a task runs only when its class is in the profile's
+    resolved focus. A class-less task (an unconstrained exploratory task) is not
+    class-driven and does not pass this guard.
+
+    Drop 2 (exclusion guard): a ``vuln_class`` scope exclusion always wins over
+    focus — an excluded class is dropped even when the focus selects it.
+
+    Pure function: the workflow calls it, and tests exercise the guards without a
+    workflow run.
+    """
+    focused = [
+        task
+        for task in tasks
+        if task.vuln_class is not None and task.vuln_class in profile.vuln_classes
+    ]
+    excluded_classes = {
+        exclusion.value for exclusion in profile.scope_exclusions if exclusion.kind == "vuln_class"
+    }
+    return [
+        task
+        for task in focused
+        if task.vuln_class is not None and task.vuln_class.value not in excluded_classes
+    ]
 
 
 def _join_path(root: str, *parts: str) -> str:

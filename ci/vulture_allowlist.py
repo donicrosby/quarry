@@ -364,6 +364,11 @@ _ALLOWLIST = [
     src.quarry.schemas.covered_occupants,
     src.quarry.schemas.corroboration_promotion,
     src.quarry_activities.corroborator.skipped_steps,
+    # crash-input-proof: step-record fields written by the loop and read only
+    # through model_dump / the turn activity's prior_runs payload.
+    src.quarry.schemas.input_artifact_id,
+    src.quarry.schemas.input_sha256,
+    src.quarry.schemas.input_size_bytes,
 ]
 
 _ = _ALLOWLIST  # mark the allowlist itself as used (vulture sees only definitions otherwise)

@@ -14,6 +14,8 @@ from sse_starlette.sse import EventSourceResponse
 from temporalio.client import Client
 
 from quarry.config import QuarrySettings
+from quarry.image_target import ImageTargetSpecError, resolve_image_target_spec
+from quarry.operator_brief import OperatorBriefBoundError, enforce_operator_brief_bounds
 from quarry.panel_config import (
     enforce_vendor_allowlist,
     load_quarry_config,
@@ -25,6 +27,7 @@ from quarry.schemas import (
     FinalFinding,
     IntegrationRun,
     ModelPanelEntry,
+    ResolvedImageTargetSpec,
     Scan,
     ScanStatus,
 )
@@ -54,6 +57,34 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
     # Resolve the panel outside the workflow (sandboxed code cannot do I/O).
     # load_quarry_config reads quarry.toml from cwd or ~/.config/quarry/quarry.toml.
     quarry_config = load_quarry_config()
+    # Refuse an over-bound operator brief at submission; the message names the
+    # bound and its setting. Numbers are configured (operator-brief capability).
+    try:
+        enforce_operator_brief_bounds(
+            body.operator_brief,
+            max_documents=quarry_config.scan_defaults.operator_brief_max_documents,
+            max_document_chars=quarry_config.scan_defaults.operator_brief_max_document_chars,
+        )
+    except OperatorBriefBoundError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Resolve the image target's bounds from scan defaults and refuse a
+    # specification that cannot be bounded (image-target capability). This
+    # happens before the workflow starts, so a refusal launches nothing.
+    resolved_image_target: ResolvedImageTargetSpec | None = None
+    if body.image_target is not None:
+        try:
+            resolved_image_target = resolve_image_target_spec(
+                body.image_target,
+                default_time_limit_seconds=(
+                    quarry_config.scan_defaults.image_target_time_limit_seconds
+                ),
+                default_memory_limit=quarry_config.scan_defaults.image_target_memory_limit,
+                default_output_limit_bytes=(
+                    quarry_config.scan_defaults.image_target_output_limit_bytes
+                ),
+            )
+        except ImageTargetSpecError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     resolved = resolve_panel(quarry_config, settings.panel)
     # Fail fast before launching the workflow if any panel vendor is out of scope
     # (design D6). Empty allowlist = unrestricted. This runs outside the sandboxed
@@ -98,6 +129,10 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
             output_dir=_server_data_dir,
             target_url=body.target_url,
             vuln_classes=list(body.vuln_classes),
+            operator_brief=list(body.operator_brief),
+            image_target=resolved_image_target,
+            image_staging_root=settings.image_target_staging_root,
+            crash_input_max_runs=quarry_config.scan_defaults.crash_input_max_runs,
             typosquat_patterns=settings.typosquat_patterns,
             panel_entries=panel_entries,
             activity_max_attempts=quarry_config.retry.max_attempts,
@@ -165,6 +200,23 @@ async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
     output_dir = _metadata_str(scan, "output_dir", default=".quarry") or ".quarry"
     target_url = _metadata_str(scan, "target_url", default=None)
     quarry_config = load_quarry_config()
+    # Restore the image target with its recorded bounds (a resume re-confirms
+    # presence before the remaining timed steps).
+    resume_image_target: ResolvedImageTargetSpec | None = None
+    if scan.image_target is not None:
+        try:
+            resume_image_target = resolve_image_target_spec(
+                scan.image_target,
+                default_time_limit_seconds=(
+                    quarry_config.scan_defaults.image_target_time_limit_seconds
+                ),
+                default_memory_limit=quarry_config.scan_defaults.image_target_memory_limit,
+                default_output_limit_bytes=(
+                    quarry_config.scan_defaults.image_target_output_limit_bytes
+                ),
+            )
+        except ImageTargetSpecError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     await temporal_client.start_workflow(
         "RunScanWorkflow",
         RunScanInput(
@@ -174,6 +226,9 @@ async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
             output_dir=output_dir,
             target_url=target_url,
             resume=True,
+            image_target=resume_image_target,
+            image_staging_root=settings.image_target_staging_root,
+            crash_input_max_runs=quarry_config.scan_defaults.crash_input_max_runs,
             typosquat_patterns=settings.typosquat_patterns,
             activity_max_attempts=quarry_config.retry.max_attempts,
             retry_initial_interval_seconds=quarry_config.retry.initial_interval_seconds,

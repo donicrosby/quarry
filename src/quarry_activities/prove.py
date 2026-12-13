@@ -21,8 +21,10 @@ from typing import Any
 from pydantic import BaseModel
 from temporalio import activity
 
+from quarry.operator_brief import brief_evidence_chunks, parse_operator_brief_json
 from quarry.panel_config import DEFAULT_PANEL, RoleConfig
 from quarry.schemas import (
+    BriefDocument,
     CandidateFinding,
     Provider,
 )
@@ -76,6 +78,7 @@ def prove_impl(
     prior_attempts: list[dict[str, Any]] | None = None,
     artifact_root: str | None = None,
     canary_token: str | None = None,
+    operator_brief: list[BriefDocument] | None = None,
     replay_mode: bool = False,
 ) -> ProveResponse:
     """Core prove implementation — callable from the activity and from tests.
@@ -119,6 +122,10 @@ def prove_impl(
                 json.dumps(prior_attempts, separators=(",", ":")) if prior_attempts else None
             ),
             "canary_token": canary_token,
+            # Operator brief documents ride the evidence path: build_prompt
+            # scrubs every chunk and the template prints it inside
+            # <target_content>. The finding's hypothesis stays `description`.
+            "evidence_chunks": brief_evidence_chunks(operator_brief, "prove"),
         },
     )
 
@@ -173,6 +180,7 @@ def prove_activity(
     prior_attempts: list[dict[str, Any]] | None = None,
     artifact_root: str | None = None,
     canary_token: str | None = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
 ) -> dict[str, Any]:
     """Temporal activity: agentic proof-of-concept generation for a single finding.
@@ -212,6 +220,7 @@ def prove_activity(
             prior_attempts,
             artifact_root,
             canary_token,
+            operator_brief_json,
             replay_mode,
         )
     finally:
@@ -231,6 +240,7 @@ def _prove_activity_impl(
     prior_attempts: list[dict[str, Any]] | None = None,
     artifact_root: str | None = None,
     canary_token: str | None = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
 ) -> dict[str, Any]:
     if isinstance(finding, dict):
@@ -267,6 +277,7 @@ def _prove_activity_impl(
         prior_attempts=prior_attempts,
         artifact_root=artifact_root,
         canary_token=canary_token,
+        operator_brief=parse_operator_brief_json(operator_brief_json),
         replay_mode=replay_mode,
     )
 

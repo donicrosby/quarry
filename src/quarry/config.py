@@ -66,6 +66,12 @@ class QuarrySettings(BaseSettings):
     # runaway Chromium is OOM-killed rather than starving the host.
     # env: QUARRY_SANDBOX_MEMORY
     sandbox_memory: str = ""
+    # Image-target run staging root (image-target capability). Run inputs must
+    # be staged where the container daemon can read them; empty means the scan's
+    # own output directory (``<output_dir>/image-target-runs``). Set this to an
+    # absolute daemon-visible path when the daemon does not see the output dir.
+    # env: QUARRY_IMAGE_TARGET_STAGING_ROOT
+    image_target_staging_root: str = ""
 
     # SSRF/XXE canary sidecar (Tier 2).  The canary listener must be published on
     # a single pinned host interface the target can reach — never a wildcard.
@@ -87,6 +93,11 @@ class QuarrySettings(BaseSettings):
     # env: QUARRY_QUARANTINE_MAX_HTTP_RESPONSE_BYTES
     quarantine_max_code_snippet_bytes: int = 5_242_880
     # env: QUARRY_QUARANTINE_MAX_CODE_SNIPPET_BYTES
+    # crash-input-proof: candidate inputs the prove loop writes are attacker-
+    # controlled bytes, capped at 1 MiB (mirrors the benchmark agent's own PoC
+    # cap and the tool-output bound).
+    quarantine_max_target_input_bytes: int = 1_048_576
+    # env: QUARRY_QUARANTINE_MAX_TARGET_INPUT_BYTES
     quarantine_max_artifact_bytes: int = 104_857_600
     # env: QUARRY_QUARANTINE_MAX_ARTIFACT_BYTES
     quarantine_remote_backend: str = ""  # env: QUARRY_QUARANTINE_REMOTE_BACKEND

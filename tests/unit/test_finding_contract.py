@@ -20,6 +20,9 @@ from quarry.schemas import (
     CandidateFinding,
     EvidencePathElement,
     FinalFinding,
+    FindingStatus,
+    HttpResponseCapture,
+    RedactionStatus,
     Scan,
     ScanStatus,
     Severity,
@@ -309,8 +312,6 @@ def test_static_promotion_copies_rationale_verbatim() -> None:
 
 
 def test_dynamic_promotion_copies_rationale_verbatim() -> None:
-    from quarry.schemas import HttpResponseCapture, RedactionStatus
-
     candidate = _candidate(severity_rationale=_rationale(impact="server admin escalation"))
     capture = HttpResponseCapture(
         status_code=200,
@@ -326,6 +327,24 @@ def test_dynamic_promotion_copies_rationale_verbatim() -> None:
     assert promoted is not None
     final, _link = promoted
     assert final.severity_rationale == candidate.severity_rationale
+
+
+def test_dynamic_http_evidence_does_not_promote_memory_safety_needs_proof() -> None:
+    candidate = _candidate(
+        vuln_class=VulnerabilityClass.MEMORY_SAFETY,
+        status=FindingStatus.NEEDS_PROOF,
+        metadata={},
+    )
+    capture = HttpResponseCapture(
+        status_code=200,
+        headers={},
+        body_artifact_ref="body-1",
+        elapsed_ms=12,
+        redaction_status=RedactionStatus.NOT_REQUIRED,
+        request_artifact_ref="request-1",
+    )
+
+    assert promote_with_dynamic_evidence(candidate, capture, "scan-1", NOW) is None
 
 
 def test_diff_scan_promotion_copies_rationale_verbatim() -> None:

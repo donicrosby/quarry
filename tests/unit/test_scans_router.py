@@ -12,9 +12,11 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from quarry.config import QuarrySettings
+from quarry.panel_config import load_quarry_config
 from quarry.schemas import (
     CandidateFinding,
     FinalFinding,
+    ImageTargetSpec,
     Scan,
     ScanStatus,
     Severity,
@@ -64,6 +66,7 @@ class ScanApiTestContext:
     client: AsyncClient
     db_path: Path
     temporal_client: RecordingTemporalClient
+    settings: QuarrySettings
 
 
 @pytest.fixture
@@ -71,11 +74,14 @@ async def scan_api(tmp_path: Path) -> AsyncGenerator[ScanApiTestContext]:
     app = create_app()
     temporal_client = RecordingTemporalClient()
     db_path = tmp_path / "quarry.db"
+    settings = QuarrySettings(db_path=str(db_path))
     app.state.temporal_client = temporal_client
-    app.state.settings = QuarrySettings(db_path=str(db_path))
+    app.state.settings = settings
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield ScanApiTestContext(client=client, db_path=db_path, temporal_client=temporal_client)
+        yield ScanApiTestContext(
+            client=client, db_path=db_path, temporal_client=temporal_client, settings=settings
+        )
 
 
 async def test_start_scan_starts_temporal_workflow(scan_api: ScanApiTestContext) -> None:
@@ -178,6 +184,108 @@ async def test_resume_scan_returns_404_for_unknown_scan(scan_api: ScanApiTestCon
     assert response.status_code == 404
 
 
+# ---------------------------------------------------------------------------
+# Image targets on the router: restored on resume, refused when they cannot run
+# ---------------------------------------------------------------------------
+
+_IMAGE_TARGET_KWARGS: dict[str, Any] = {
+    "image": "example/harness:latest",
+    "command": ["/harness/run", "{input}"],
+    "time_limit_seconds": 10,
+    "memory_limit": "512m",
+    "output_limit_bytes": 1024,
+}
+
+
+async def test_resume_restores_the_image_target_into_the_started_workflow(
+    scan_api: ScanApiTestContext, tmp_path: Path
+) -> None:
+    """A resume must re-dispatch the image stages with the recorded target.
+
+    image-targets › "A resumed scan re-confirms presence": the target rides the
+    started input, alongside the runs cap and the staging root; dropping the
+    restore would start the workflow without one.
+    """
+    staging_root = str(tmp_path / "image-runs")
+    scan_api.settings.image_target_staging_root = staging_root
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        image_target=ImageTargetSpec(**_IMAGE_TARGET_KWARGS),
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.resume is True
+    assert scan_input.image_target is not None
+    assert scan_input.image_target.image == "example/harness:latest"
+    assert scan_input.image_target.command == ["/harness/run", "{input}"]
+    assert scan_input.image_target.time_limit_seconds == 10
+    assert scan_input.image_target.memory_limit == "512m"
+    assert scan_input.image_target.output_limit_bytes == 1024
+    assert scan_input.image_staging_root == staging_root
+    assert scan_input.crash_input_max_runs == (
+        load_quarry_config().scan_defaults.crash_input_max_runs
+    )
+
+
+async def test_start_refuses_an_image_target_that_cannot_be_bounded(
+    scan_api: ScanApiTestContext,
+) -> None:
+    response = await scan_api.client.post(
+        "/scans",
+        json={
+            "repo_path": "/tmp/example-repo",
+            "image_target": {**_IMAGE_TARGET_KWARGS, "time_limit_seconds": 600},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "1-60" in response.json()["detail"]
+    assert scan_api.temporal_client.started_workflows == []
+
+
+async def test_start_refuses_a_reference_carrying_container_options(
+    scan_api: ScanApiTestContext,
+) -> None:
+    response = await scan_api.client.post(
+        "/scans",
+        json={
+            "repo_path": "/tmp/example-repo",
+            "image_target": {**_IMAGE_TARGET_KWARGS, "image": "--privileged"},
+        },
+    )
+
+    assert response.status_code == 422
+    assert "image reference" in response.text
+    assert scan_api.temporal_client.started_workflows == []
+
+
+async def test_resume_refuses_a_stored_image_target_that_no_longer_resolves(
+    scan_api: ScanApiTestContext,
+) -> None:
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        image_target=ImageTargetSpec(
+            image="example/harness:latest",
+            command=["/harness/run", "{input}"],
+            time_limit_seconds=600,
+            memory_limit="512m",
+            output_limit_bytes=1024,
+        ),
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 422
+    assert "1-60" in response.json()["detail"]
+    assert scan_api.temporal_client.started_workflows == []
+
+
 async def test_start_diff_scan_starts_temporal_workflow(scan_api: ScanApiTestContext) -> None:
     response = await scan_api.client.post(
         "/scans/diff",
@@ -276,6 +384,7 @@ def seed_scan_database(
     *,
     status: ScanStatus = ScanStatus.COMPLETED,
     include_findings: bool = False,
+    image_target: ImageTargetSpec | None = None,
 ) -> None:
     repository = QuarryRepository(db_path)
     now = datetime(2026, 1, 1, tzinfo=UTC)
@@ -292,6 +401,7 @@ def seed_scan_database(
         requested_by="local-user",
         profile=local_scan_profile(),
         status=status,
+        image_target=image_target,
         created_at=now,
         metadata={"repo_path": "/tmp/example-repo"},
     )
@@ -324,3 +434,30 @@ def seed_scan_database(
                 created_at=now,
             )
         )
+
+
+async def test_start_scan_carries_the_operator_brief_under_benchmark(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """The brief is scan input, not a plugin: benchmark mode and an empty
+    plugins_active list do not drop it (operator-brief › The brief survives a
+    benchmark scan)."""
+    response = await scan_api.client.post(
+        "/scans",
+        json={
+            "repo_path": "/tmp/example-repo",
+            "benchmark": True,
+            "plugins_active": [],
+            "operator_brief": [
+                {"name": "crash.log", "text": "heap-buffer-overflow in parse_header"}
+            ],
+        },
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.benchmark is True
+    assert scan_input.plugins_active == []
+    assert [doc.name for doc in scan_input.operator_brief] == ["crash.log"]
+    assert scan_input.operator_brief[0].text == "heap-buffer-overflow in parse_header"

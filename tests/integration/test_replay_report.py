@@ -12,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 
 from quarry.config import QuarrySettings
 from quarry.schemas import (
+    BriefDocument,
     CandidateFinding,
     FinalFinding,
     Scan,
@@ -63,7 +64,12 @@ async def replay_ctx(tmp_path: Path) -> AsyncGenerator[ReplayTestContext]:
         )
 
 
-def _seed_completed_scan(db_path: Path, output_dir: Path) -> QuarryRepository:
+def _seed_completed_scan(
+    db_path: Path,
+    output_dir: Path,
+    *,
+    operator_brief: list[BriefDocument] | None = None,
+) -> QuarryRepository:
     repository = QuarryRepository(db_path)
     now = datetime(2026, 1, 1, tzinfo=UTC)
     target = Target(
@@ -81,6 +87,7 @@ def _seed_completed_scan(db_path: Path, output_dir: Path) -> QuarryRepository:
         status=ScanStatus.COMPLETED,
         created_at=now,
         metadata={"repo_path": "/tmp/example-repo", "output_dir": str(output_dir)},
+        operator_brief=list(operator_brief or []),
     )
     repository.create_scan(scan, target)
     repository.save_candidate_finding(
@@ -158,3 +165,27 @@ async def test_replay_rerenders_report_without_scan_activities(
 async def test_replay_unknown_scan_returns_404(replay_ctx: ReplayTestContext) -> None:
     response = await replay_ctx.client.post("/scans/missing/replay")
     assert response.status_code == 404
+
+
+async def test_replay_rerenders_the_operator_brief_documents(
+    replay_ctx: ReplayTestContext,
+) -> None:
+    """operator-brief › Replay restores the brief: the report names the documents,
+    and replay still makes no model call or scan-stage run."""
+    _seed_completed_scan(
+        replay_ctx.db_path,
+        replay_ctx.output_dir,
+        operator_brief=[
+            BriefDocument(name="crash.log", text="heap-buffer-overflow in parse_header"),
+            BriefDocument(name="notes.md", text="look at the length field"),
+        ],
+    )
+
+    response = await replay_ctx.client.post("/scans/scan-1/replay")
+
+    assert response.status_code == 200
+    report_text = Path(response.json()["report_path"]).read_text(encoding="utf-8")
+    assert "## Operator brief" in report_text
+    assert "crash.log" in report_text
+    assert "notes.md" in report_text
+    assert replay_ctx.temporal_client.started_workflows == []

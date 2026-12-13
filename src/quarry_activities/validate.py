@@ -455,6 +455,18 @@ def _resolve_kb_context(
     return text or ""
 
 
+def _has_demonstrated_crash(finding: CandidateFinding) -> bool:
+    """True when the candidate carries a recorded crash — this class's proof.
+
+    The crash record is written by the source that observed it: the deterministic
+    fuzz sweep stamps ``crash_hash`` (plus signal/sanitizer) onto the candidate's
+    metadata when a sandboxed run actually died. A candidate without such a record
+    has only static evidence, and a memory-safety finding is never promoted on
+    static reading alone.
+    """
+    return bool(str(finding.metadata.get("crash_hash") or "").strip())
+
+
 def validate_impl(
     *,
     finding: CandidateFinding,
@@ -702,6 +714,24 @@ def validate_impl(
             # Resolved at a cheaper step: the cascade's level is definitive and
             # ``compute_credibility`` is not invoked at all.
             credibility = cascade_outcome.credibility
+
+    # Memory safety is never proven by reading alone (memory-safety-class): a
+    # static-only validation is retained as needs_proof; only a candidate that
+    # carries a demonstrated crash may be promoted. The crash record lives on
+    # the candidate's metadata, written by the source that observed it (the
+    # deterministic fuzz sweep stores crash_hash/signal/sanitizer).
+    if (
+        verdict == "validated"
+        and finding.vuln_class is VulnerabilityClass.MEMORY_SAFETY
+        and not _has_demonstrated_crash(finding)
+    ):
+        verdict = "needs_proof"
+        reasons = [
+            *reasons,
+            "Memory-safety findings are not proven by static reading alone; "
+            "retained as needs_proof until a crash demonstrates the defect.",
+        ]
+        ensemble[0] = ensemble[0].model_copy(update={"verdict": verdict})
 
     return ValidationResult(
         id=str(uuid.uuid4()),

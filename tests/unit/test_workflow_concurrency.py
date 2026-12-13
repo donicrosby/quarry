@@ -773,6 +773,7 @@ def _multi_finding_hunt_activity(
     scan_seed: int | None = None,
     artifact_root: str | None = None,
     kb_root_index_key: str | None = None,
+    operator_brief_json: str | None = None,
 ) -> dict[str, list[dict[str, object]]]:
     with _lock:
         scan_id = _current_scan_id[0]
@@ -949,6 +950,7 @@ def _never_gapfill_activity(
     kb_root_index_key: str | None = None,
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: object = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
     class_gaps: object = None,
 ) -> list[dict[str, object]]:
@@ -1199,6 +1201,7 @@ def _one_finding_per_task_hunt_activity(
     scan_seed: int | None = None,
     artifact_root: str | None = None,
     kb_root_index_key: str | None = None,
+    operator_brief_json: str | None = None,
 ) -> dict[str, list[dict[str, object]]]:
     """Emits one distinct finding per hunt task (call N → ``cf-<scan>-N``).
 
@@ -1558,6 +1561,7 @@ def _instrumented_prove_activity(
     prior_attempts: list[dict[str, Any]] | None = None,
     artifact_root: str | None = None,
     canary_token: str | None = None,
+    operator_brief_json: str | None = None,
 ) -> dict[str, object]:
     """Fake prove activity: no specs proposed, optional fail/stagger per id.
 

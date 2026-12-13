@@ -14,11 +14,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from quarry.schemas import (
     AuthzMatrixEndpoint,
     AuthzMatrixPersona,
+    BriefDocument,
     BuildCommand,
     CanaryCallback,
     ChangedFile,
     ScopeExclusion,
 )
+
+
+def _empty_brief_documents() -> list[BriefDocument]:
+    return []
 
 
 class CreateSnapshotInput(BaseModel):
@@ -45,6 +50,55 @@ class CloneRepoResult(BaseModel):
 
     local_path: str
     commit_sha: str
+
+
+class EnsureTargetImageInput(BaseModel):
+    """Input for ``ensure-target-image`` (image-target capability)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    image: str
+
+
+class EnsureTargetImageResult(BaseModel):
+    """Outcome of ``ensure-target-image``: the image is present and identified."""
+
+    model_config = ConfigDict(frozen=True)
+
+    image: str
+    image_id: str
+    repo_digest: str | None = None
+    pulled: bool = False
+
+
+class CheckStagingVisibilityInput(BaseModel):
+    """Input for ``check-staging-visibility`` (image-target capability)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    staging_root: str
+    probe_image: str
+    timeout_seconds: int = 10
+    scan_id: str = ""
+
+
+class TargetInputRunInput(BaseModel):
+    """Input for ``target-input-run`` (image-target capability).
+
+    Carries references only — the activity reads the input bytes from the
+    artifact store and runs one fixed command; the workflow performs no I/O.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    scan_id: str
+    candidate_finding_id: str
+    run_index: int
+    image_target_json: str
+    input_artifact_json: str
+    artifact_store_path: str
+    staging_root: str
+    egress_policy_json: str | None = None
 
 
 class GitDiffInput(BaseModel):
@@ -184,6 +238,8 @@ class BuildScanManifestInput(BaseModel):
     repo_path: str
     workspace_id: str = "local"
     plugins_active: tuple[str, ...] = ()
+    # The operator-brief documents the scan ran with (operator-brief capability).
+    operator_brief: list[BriefDocument] = Field(default_factory=_empty_brief_documents)
 
 
 class RenderReportOutput(BaseModel):

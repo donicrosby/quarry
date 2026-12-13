@@ -77,6 +77,7 @@ def _one_finding_hunt_activity(
     scan_seed: int | None = None,
     artifact_root: str | None = None,
     kb_root_index_key: str | None = None,
+    operator_brief_json: str | None = None,
 ) -> dict[str, list[dict[str, object]]]:
     with _lock:
         scan_id = _current_scan_id[0]
@@ -262,6 +263,7 @@ def _never_gapfill_activity(
     kb_root_index_key: str | None = None,
     exploratory_injection_fraction: float = 0.0,
     exploratory_gap_paths: object = None,
+    operator_brief_json: str | None = None,
     replay_mode: bool = False,
     class_gaps: object = None,
 ) -> list[dict[str, object]]:

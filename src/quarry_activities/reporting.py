@@ -36,6 +36,17 @@ Profile: `{{ scan.profile.id }}`
 
 {{ summary }}
 
+{% if scan.operator_brief -%}
+## Operator brief
+
+This scan ran with these operator-supplied brief documents (target content,
+scrubbed before rendering):
+
+{% for document in scan.operator_brief -%}
+- `{{ document.name }}` ({{ document.text | length }} characters)
+{% endfor %}
+
+{% endif -%}
 {% if snapshot -%}
 ## Repository snapshot
 

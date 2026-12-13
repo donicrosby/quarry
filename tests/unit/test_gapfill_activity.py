@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from quarry.schemas import (
     AgentTask,
+    BriefDocument,
     CoverageCell,
     CoverageLedger,
     VulnerabilityClass,
@@ -477,3 +478,33 @@ def test_class_rehunt_dropped_for_terminal_classwide_cell() -> None:
     )
 
     assert not [t for t in result if t.task_name == "class-rehunt-ssrf"]
+
+
+def test_operator_brief_renders_in_the_gapfill_prompt() -> None:
+    """operator-brief › the brief reaches gapfill as scrubbed, tagged target content."""
+    ledger = _make_ledger()
+    captured: list[Any] = []
+
+    class _Capturing(MockModelClient):
+        def __init__(self) -> None:
+            super().__init__(default=GapfillResponse(gaps=[]))
+
+        def complete_structured(self, request: Any, response_model: Any) -> Any:  # type: ignore[override]
+            captured.append(request.messages)
+            return super().complete_structured(request, response_model)
+
+    gapfill_impl(
+        ledger=ledger,
+        existing_tasks=[],
+        vuln_classes=[VulnerabilityClass.XSS],
+        repo_path="/tmp/repo",
+        scan_id="scan-1",
+        client=_Capturing(),
+        operator_brief=[BriefDocument(name="crash.log", text="OPERATOR_BRIEF_MARKER")],
+    )
+
+    assert captured, "expected at least one model call"
+    user = "\n".join(message.content for message in captured[0] if message.role == "user")
+    start = user.index("<target_content>")
+    end = user.index("</target_content>")
+    assert start < user.index("OPERATOR_BRIEF_MARKER") < end

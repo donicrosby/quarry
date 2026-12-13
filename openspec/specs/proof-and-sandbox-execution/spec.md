@@ -41,8 +41,7 @@ try/finally, so a failed attempt does not leave residue or leak into another tas
 
 ### Requirement: Bounded attempts
 
-Proof attempts SHALL be capped (at most three per finding) in code, so proving terminates
-deterministically.
+The generic exec/HTTP proof attempt loop SHALL be capped (at most three attempts per finding) in code, so proving terminates deterministically. Crash-input proofs are bounded instead by the runs-per-finding cap (crash-input-proofs › "Runs per finding are bounded").
 
 #### Scenario: Attempts stop at the cap
 
