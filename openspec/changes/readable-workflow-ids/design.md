@@ -10,8 +10,9 @@ id nowhere. `scan_status_sse` (`:288`) and `cancel_scan` (`:321`) both call
 `temporal_client.get_workflow_handle(scan_id)` (`:295`, `:327`), so after a resume
 they address the first, stopped run. `benchmark=body.benchmark` (`:173`) is the only
 benchmark marker that reaches the workflow (`RunScanInput.benchmark`,
-`src/quarry_workflows/run_scan.py:522`, which only turns integrations off); no task
-name reaches the server. The workflow's scan-id fallback is
+`src/quarry_workflows/run_scan.py:522`, which turns integrations off and forces the
+active context-injector plugin list empty); no task name reaches the server. The
+workflow's scan-id fallback is
 `scan_id = scan_input.scan_id or workflow.info().workflow_id`
 (`src/quarry_workflows/run_scan.py:597`).
 
