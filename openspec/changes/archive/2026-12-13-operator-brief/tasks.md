@@ -25,9 +25,11 @@
 
 ## 4. Review
 
-- [ ] 4.1 Independent review of the spec passes
-- [ ] 4.2 Independent review of the build against the spec passes
+- [x] 4.1 Independent review of the spec passes
+- [x] 4.2 Independent review of the build against the spec passes
+
+Review record: the spec review passed. The build review and the security review each required changes; the round was fixed and an independent second review passed on the fixed tip, with the whole suites run, covering every required finding of both reviews.
 
 ## 5. Archive
 
-- [ ] 5.1 Archive through the CLI (`validate operator-brief --strict`, then `archive operator-brief --yes`) — performed by the landing, which ticks the review and archive boxes once both verdicts are PASS
+- [x] 5.1 Archive through the CLI (`validate operator-brief --strict`, then `archive operator-brief --yes`) — performed by the landing, which ticks the review and archive boxes once both verdicts are PASS
