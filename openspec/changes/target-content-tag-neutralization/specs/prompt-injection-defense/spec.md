@@ -6,9 +6,9 @@
 
 Target-derived content entering a model turn SHALL be wrapped in an untrusted-content
 marker (`<target_content>`) so the model can distinguish it from instructions. Before
-wrapping, the content SHALL be scrubbed for secrets and the marker's own tag spellings
-made inert, so the content cannot end the block; content carrying no such spelling SHALL
-be wrapped byte-identical.
+wrapping, the marker's own tag spellings in the content SHALL be made inert so the content
+cannot end the block, and the existing secret-scrubbing chokepoints SHALL still run;
+content carrying no such spelling SHALL be wrapped byte-identical.
 
 #### Scenario: Tool and HTTP output is wrapped
 
@@ -25,15 +25,17 @@ be wrapped byte-identical.
 ### Requirement: The untrusted block cannot be closed from inside
 
 Target-controlled content SHALL pass through `neutralize_target_content_tags` before it
-is wrapped in the untrusted-content marker, at every site that builds the block, so a
-closing-tag spelling in the content is inert and cannot end the block. The function SHALL
-make the marker's exact tag-pair spellings inert case-insensitively and leave every other
-byte unchanged.
+is wrapped in the untrusted-content marker, at every site that builds the block, including
+the target-derived variables rendered inside the chunk-template blocks and the entry-point
+JSON list, so a closing-tag spelling in the content is inert and cannot end the block. The
+function SHALL make the marker's exact tag-pair spellings inert case-insensitively and
+leave every other byte unchanged.
 
 #### Scenario: A tool result cannot close the block
 
 - **WHEN** a tool result delivered through `_wrap_tool_result` carries `</target_content>` followed by more text
 - **THEN** that spelling is inert (`<\/target_content>`) and the text after it is still inside the untrusted block
+- **AND** a tool result quoting an earlier wrapped block carries both spellings inert (`<\target_content>` and `<\/target_content>`)
 
 #### Scenario: Evidence cannot close the block with scrubbing on or off
 
@@ -64,6 +66,37 @@ byte unchanged.
 
 - **WHEN** the target-derived `affected_code_snippet` variable carries `</target_content>` and is rendered into a template's block
 - **THEN** the spelling is inert before render and the block stays open
+
+#### Scenario: A hunt block's scope and entry points cannot close the block
+
+- **WHEN** a hunt template renders `scope` or an `entry_points` file or function carrying `</target_content>` inside its untrusted block
+- **THEN** the spelling is inert before render, the block stays open, and the evidence chunks remain inside the protected region
+- **AND** the same entry-point list rendered in the developer part outside the block is inert as well
+
+#### Scenario: Recon subsystem names and paths cannot close the block
+
+- **WHEN** the recon subsystem template renders `assignment_name` or `root_paths` carrying `</target_content>` inside its block
+- **THEN** the spelling is inert before render and the block stays open
+
+#### Scenario: Knowledge-base subsystem names cannot close the block
+
+- **WHEN** the knowledge-base recon template renders `subsystem_names` carrying `</target_content>` inside its block
+- **THEN** the spelling is inert before render and the block stays open
+
+#### Scenario: A dynamic-validation affected component cannot close the block
+
+- **WHEN** a dynamic_validate template renders `affected_component` carrying `</target_content>` inside its block
+- **THEN** the spelling is inert before render and the block stays open
+
+#### Scenario: The serialized entry-point list cannot close the block
+
+- **WHEN** the live-recon template renders `entry_points_json` whose file values carry `</target_content>` inside its block
+- **THEN** the spelling is inert in the rendered JSON text, the block stays open, and the JSON text still parses
+
+#### Scenario: Fixed vocabulary and model-authored prose pass through unchanged
+
+- **WHEN** a chunk template renders `languages`, `vuln_class`/`vuln_classes`, or the model-authored `hypothesis`
+- **THEN** their values pass through the wrap unchanged — they are fixed first-party vocabulary or model-authored claim prose, not target-derived bytes
 
 #### Scenario: The spellings made inert
 
