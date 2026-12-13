@@ -2,12 +2,13 @@
 
 import asyncio
 import inspect
+import json
 import signal
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any, NoReturn, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -24,7 +25,13 @@ from quarry.benchmark_artifacts import BenchmarkRunResult
 from quarry.benchmark_inventory import build_inventory, format_inventory_rows
 from quarry.config import QuarrySettings
 from quarry.panel_config import resolve_auth, resolve_focus
-from quarry.schemas import FinalFinding, ScanSummary, Target, VulnerabilityClass
+from quarry.schemas import (
+    FinalFinding,
+    ImageTargetSpec,
+    ScanSummary,
+    Target,
+    VulnerabilityClass,
+)
 from quarry_activities.clone import is_git_url
 from quarry_activities.target import start_local_target, terminate_local_target
 from quarry_benchmark import runner as _cybergym_runner
@@ -59,6 +66,54 @@ app.add_typer(provenance_app, name="provenance")
 app.add_typer(plugin_app, name="plugin")
 app.add_typer(ci_app, name="context-injector")
 app.add_typer(traffic_app, name="traffic")
+
+
+def build_image_target(
+    *,
+    image: str | None,
+    command_json: str | None,
+    time_limit_seconds: int | None = None,
+    memory_limit: str | None = None,
+    output_limit_bytes: int | None = None,
+    network_enabled: bool = False,
+) -> ImageTargetSpec | None:
+    """Build the request's image target from CLI flags.
+
+    ``None`` when ``--image`` is absent, so the request is byte-identical to a
+    scan without an image target. A missing or malformed command is refused
+    before any request is sent.
+    """
+    if image is None:
+        if command_json is not None:
+            msg = "--image-command requires --image"
+            raise ValueError(msg)
+        return None
+    if command_json is None:
+        msg = (
+            "--image requires --image-command: a JSON argument vector carrying "
+            'exactly one {input} placeholder, e.g. \'["/harness/run","{input}"]\''
+        )
+        raise ValueError(msg)
+    try:
+        decoded: object = json.loads(command_json)
+    except json.JSONDecodeError as exc:
+        msg = f"--image-command is not valid JSON: {exc}"
+        raise ValueError(msg) from exc
+    if not isinstance(decoded, list):
+        msg = "--image-command must be a JSON array of strings"
+        raise ValueError(msg)
+    decoded_items = cast("list[object]", decoded)
+    if not all(isinstance(item, str) for item in decoded_items):
+        msg = "--image-command must be a JSON array of strings"
+        raise ValueError(msg)
+    return ImageTargetSpec(
+        image=image,
+        command=[str(item) for item in decoded_items],
+        time_limit_seconds=time_limit_seconds,
+        memory_limit=memory_limit,
+        output_limit_bytes=output_limit_bytes,
+        network_enabled=network_enabled,
+    )
 
 
 @scan_app.command("run")
@@ -117,6 +172,51 @@ def run_scan(
             "overriding quarry.toml [scan_defaults].plugins_active. Omit to use the toml list.",
         ),
     ] = None,
+    image: Annotated[
+        str | None,
+        typer.Option(
+            "--image",
+            help="Prebuilt container image used as the scan's live target. Requires "
+            "--image-command. The image is made present before anything timed runs.",
+        ),
+    ] = None,
+    image_command: Annotated[
+        str | None,
+        typer.Option(
+            "--image-command",
+            help="JSON argument vector run once per input, with exactly one {input} "
+            'placeholder, e.g. \'["/harness/run","{input}"]\'. No shell.',
+        ),
+    ] = None,
+    image_timeout_seconds: Annotated[
+        int | None,
+        typer.Option(
+            "--image-timeout-seconds",
+            help="Per-run time limit (1-60 s); omit to use the scan default.",
+        ),
+    ] = None,
+    image_memory_limit: Annotated[
+        str | None,
+        typer.Option(
+            "--image-memory-limit",
+            help='Per-run memory cap (e.g. "2g"); omit to use the scan default.',
+        ),
+    ] = None,
+    image_output_limit_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--image-output-limit-bytes",
+            help="Per-stream output bound in bytes; omit to use the scan default.",
+        ),
+    ] = None,
+    image_network: Annotated[
+        bool,
+        typer.Option(
+            "--image-network/--no-image-network",
+            help="Opt the image target's runs into the scan's destination-set network "
+            "(off by default; an empty policy still gives no egress).",
+        ),
+    ] = False,
 ) -> None:
     if (dynamic_validation or live_prove) and target is None:
         typer.echo(
@@ -151,6 +251,20 @@ def run_scan(
             raise typer.Exit(1) from exc
         auth_profiles_json = _profile_set.model_dump_json()
 
+    image_target: ImageTargetSpec | None
+    try:
+        image_target = build_image_target(
+            image=image,
+            command_json=image_command,
+            time_limit_seconds=image_timeout_seconds,
+            memory_limit=image_memory_limit,
+            output_limit_bytes=image_output_limit_bytes,
+            network_enabled=image_network,
+        )
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
     settings = QuarrySettings()
     try:
         lines = asyncio.run(
@@ -165,6 +279,7 @@ def run_scan(
                 live_prove_enabled=live_prove,
                 auth_profiles_json=auth_profiles_json,
                 plugins_active=active_plugins,
+                image_target=image_target,
             )
         )
     except httpx.ConnectError:
@@ -264,6 +379,7 @@ async def _run_scan_command(
     live_prove_enabled: bool = False,
     auth_profiles_json: str | None = None,
     plugins_active: list[str] | None = None,
+    image_target: ImageTargetSpec | None = None,
 ) -> list[str]:
     # A git URL (--repo https://… / git@… / ssh://…) is cloned by the workflow;
     # a local path is scanned in place.
@@ -278,6 +394,7 @@ async def _run_scan_command(
             live_prove_enabled=live_prove_enabled,
             auth_profiles_json=auth_profiles_json,
             plugins_active=plugins_active,
+            image_target=image_target,
         )
         scan_id = result["scan_id"]
         if async_mode:

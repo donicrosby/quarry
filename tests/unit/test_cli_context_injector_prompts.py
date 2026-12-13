@@ -131,6 +131,7 @@ class FakeScanClient:
         auth_profiles_json: str | None = None,
         benchmark: bool = False,
         plugins_active: list[str] | None = None,
+        image_target: Any = None,
     ) -> dict[str, str]:
         type(self).started.append({"plugins_active": plugins_active, "benchmark": benchmark})
         return {"scan_id": "scan-1", "status": "RUNNING"}

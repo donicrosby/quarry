@@ -9,6 +9,7 @@ import httpx
 from quarry.schemas import (
     CandidateFinding,
     FinalFinding,
+    ImageTargetSpec,
     IntegrationRun,
     Scan,
     ScanSummary,
@@ -57,6 +58,7 @@ class QuarryClient:
         auth_profiles_json: str | None = None,
         benchmark: bool = False,
         plugins_active: list[str] | None = None,
+        image_target: ImageTargetSpec | None = None,
     ) -> dict[str, str]:
         body: dict[str, Any] = {
             "repo_path": repo_path,
@@ -72,6 +74,10 @@ class QuarryClient:
         # quarry.toml fallback (backward-compatible with older servers).
         if plugins_active is not None:
             body["plugins_active"] = list(plugins_active)
+        # Only send the field when set: an absent field keeps the server's
+        # no-image-target behavior (backward-compatible with older servers).
+        if image_target is not None:
+            body["image_target"] = image_target.model_dump(mode="json")
         response = await self._client.post("/scans", json=body)
         response.raise_for_status()
         payload = _json_object(response)
