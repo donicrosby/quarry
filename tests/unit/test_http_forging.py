@@ -140,7 +140,11 @@ async def test_multipart_ignores_body_when_populated(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"ok": True})
 
-    capture, sent = await _run_activity(spec, handler, tmp_path)
+    # The activity re-validates the spec from JSON (dynamic_http), so the
+    # construct-time warning above is emitted a second time here; under the
+    # warnings-as-errors policy both emissions must be deliberate.
+    with pytest.warns(UserWarning, match="multipart_fields and body"):
+        capture, sent = await _run_activity(spec, handler, tmp_path)
 
     assert capture.status_code == 200
     assert b"RAW-BODY-MUST-NOT-BE-SENT" not in sent[0].content

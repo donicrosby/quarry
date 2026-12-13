@@ -56,7 +56,7 @@
   warning as the retryable failure (design.md §Measured evidence 4). Proof: the
   bounded red run recorded; green after 3.2. The spec author measured both
   sides; the build re-runs them.
-- [ ] 2.6 Multipart round-trip red:
+- [x] 2.6 Multipart round-trip red:
   `test_multipart_ignores_body_when_populated` under the policy overrides fails
   on the activity's re-validation emission (`dynamic_http.py:214` →
   `schemas.py:2065`). Proof: the red run recorded; green after 3.3.
@@ -73,7 +73,7 @@
   `_ = quarry_models.credibility` (design.md D4; no ignore comment in any
   tool's syntax). Proof: 2.5 green — the whole e2e file under the policy;
   pyright, ruff check, ruff format --check and vulture clean (D4's probes).
-- [ ] 3.3 `tests/unit/test_http_forging.py`: assert the re-validation emission
+- [x] 3.3 `tests/unit/test_http_forging.py`: assert the re-validation emission
   (a second `pytest.warns` around the activity round-trip in
   `test_multipart_ignores_body_when_populated`, design.md D5). Proof: 2.6
   green; the file green under the policy.
