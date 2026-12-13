@@ -639,6 +639,53 @@ def _widen_workdir_permissions(work_dir: Path) -> None:
         os.chmod(path, permissions)
 
 
+def ensure_restricted_network(name: str) -> None:
+    """Ensure the internal restricted network *name* exists and stays internal.
+
+    Idempotent by design: the name is content-addressed by the policy's pinned
+    IPs, so every run of the same policy reuses one restricted network (its
+    membership *is* the egress allow-list, so reuse is intended).  Reuse is NOT
+    blind, however.  Docker network names live in a single global namespace, so
+    an actor able to run ``docker network create`` can pre-create the expected
+    ``quarry-egress-*`` name as an *external* bridge; reusing it unverified would
+    silently hand the sandbox full outbound egress, defeating the containment
+    primitive.  A present network is therefore only reused after it proves it is
+    ``--internal`` (:func:`_verify_internal_network`); a mismatch fails closed
+    with :class:`~quarry.egress.EgressPolicyError` — never a silent reuse.
+
+    A failing ``inspect`` (absent, or Docker unavailable) is left for
+    ``docker run`` to surface when it tries to attach; there is no network to
+    verify in that case.
+    """
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        inspect = subprocess.run(
+            ["docker", "network", "inspect", name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if inspect.returncode == 0:
+            _verify_internal_network(name, inspect.stdout)
+            return
+        # Absent — create it internal, then re-inspect and verify so a
+        # network that appears in the create→attach window (a name-squat
+        # race) is still checked rather than trusted.
+        subprocess.run(
+            ["docker", "network", "create", "--internal", name],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        reinspect = subprocess.run(
+            ["docker", "network", "inspect", name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if reinspect.returncode == 0:
+            _verify_internal_network(name, reinspect.stdout)
+
+
 class ContainerSandbox:
     """Tier-2 sandbox: one throwaway container per invocation (Docker/Podman).
 
@@ -790,51 +837,8 @@ class ContainerSandbox:
     # ------------------------------------------------------------------
 
     def _ensure_restricted_network(self, name: str) -> None:
-        """Ensure the internal restricted network *name* exists and stays internal.
-
-        Idempotent by design: the name is content-addressed by the policy's
-        pinned IPs, so every run of the same policy reuses one restricted
-        network (its membership *is* the egress allow-list, so reuse is
-        intended).  Reuse is NOT blind, however.  Docker network names live in a
-        single global namespace, so an actor able to run ``docker network
-        create`` can pre-create the expected ``quarry-egress-*`` name as an
-        *external* bridge; reusing it unverified would silently hand the sandbox
-        full outbound egress, defeating the containment primitive.  A present
-        network is therefore only reused after it proves it is ``--internal``
-        (:func:`_verify_internal_network`); a mismatch fails closed with
-        :class:`~quarry.egress.EgressPolicyError` — never a silent reuse.
-
-        A failing ``inspect`` (absent, or Docker unavailable) is left for
-        ``docker run`` to surface when it tries to attach; there is no network
-        to verify in that case.
-        """
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            inspect = subprocess.run(
-                ["docker", "network", "inspect", name],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            if inspect.returncode == 0:
-                _verify_internal_network(name, inspect.stdout)
-                return
-            # Absent — create it internal, then re-inspect and verify so a
-            # network that appears in the create→attach window (a name-squat
-            # race) is still checked rather than trusted.
-            subprocess.run(
-                ["docker", "network", "create", "--internal", name],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            reinspect = subprocess.run(
-                ["docker", "network", "inspect", name],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            if reinspect.returncode == 0:
-                _verify_internal_network(name, reinspect.stdout)
+        """Delegate to the module-level helper (kept for the class's call sites)."""
+        ensure_restricted_network(name)
 
     def _build_docker_cmd(
         self,

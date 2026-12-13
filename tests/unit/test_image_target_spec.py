@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -33,7 +34,7 @@ from quarry_workflows.run_scan import RunScanInput
 
 _NOW = datetime(2026, 12, 12, tzinfo=UTC)
 
-_DEFAULTS = {
+_DEFAULTS: dict[str, Any] = {
     "default_time_limit_seconds": 10,
     "default_memory_limit": "2g",
     "default_output_limit_bytes": 10 * 1024,

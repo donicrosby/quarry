@@ -917,6 +917,10 @@ class TargetInputRunRecord(BaseModel):
     elapsed_ms: int = 0
     stdout_artifact_ref: str = ""
     stderr_artifact_ref: str = ""
+    # The full stored refs (uri + hash + size) so a later turn — including one
+    # after a resume — can read the latest bounded output back from the store.
+    stdout_artifact_json: str = ""
+    stderr_artifact_json: str = ""
 
 
 def _empty_integration_configs() -> list[IntegrationConfig]:
