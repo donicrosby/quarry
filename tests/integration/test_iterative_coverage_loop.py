@@ -742,6 +742,7 @@ def _make_class_gapfill_activity(
         kb_root_index_key: str | None = None,
         exploratory_injection_fraction: float = 0.0,
         exploratory_gap_paths: object = None,
+        operator_brief_json: str | None = None,
         replay_mode: bool = False,
         class_gaps: object = None,
     ) -> list[dict[str, Any]]:
@@ -782,6 +783,7 @@ def _make_budget_burning_class_gapfill_activity(
         kb_root_index_key: str | None = None,
         exploratory_injection_fraction: float = 0.0,
         exploratory_gap_paths: object = None,
+        operator_brief_json: str | None = None,
         replay_mode: bool = False,
         class_gaps: object = None,
     ) -> list[dict[str, Any]]:
@@ -801,6 +803,7 @@ def _make_budget_burning_class_gapfill_activity(
             kb_root_index_key,
             exploratory_injection_fraction,
             exploratory_gap_paths,
+            operator_brief_json,
             replay_mode,
             class_gaps,
         )
@@ -839,6 +842,7 @@ def _make_recording_hunt_activity(
         scan_seed: int | None = None,
         artifact_root: str | None = None,
         kb_root_index_key: str | None = None,
+        operator_brief_json: str | None = None,
     ) -> list[Any]:
         with _lock:
             calls.append(
@@ -872,6 +876,7 @@ def _make_failing_first_forced_hunt_activity(
         scan_seed: int | None = None,
         artifact_root: str | None = None,
         kb_root_index_key: str | None = None,
+        operator_brief_json: str | None = None,
     ) -> list[Any]:
         result = base(
             task,
@@ -1264,6 +1269,7 @@ def _make_one_finding_hunt_activity() -> Callable[..., list[Any]]:
         scan_seed: int | None = None,
         artifact_root: str | None = None,
         kb_root_index_key: str | None = None,
+        operator_brief_json: str | None = None,
     ) -> list[Any]:
         if task.vuln_class is None:
             return []
