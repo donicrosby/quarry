@@ -17,9 +17,9 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
-from quarry_activities.image_target import (
-    DEFAULT_PROBE_TIMEOUT_SECONDS,
-    PULL_TIMEOUT_SECONDS,
+from quarry.schemas import (
+    IMAGE_TARGET_PROBE_TIMEOUT_SECONDS,
+    IMAGE_TARGET_PULL_TIMEOUT_SECONDS,
 )
 from quarry_activities.inputs import (
     CheckStagingVisibilityInput,
@@ -70,7 +70,7 @@ async def ensure_image_ready(
     payload = await execute_activity(
         "ensure-target-image",
         EnsureTargetImageInput(image=image),
-        start_to_close_timeout=timedelta(seconds=PULL_TIMEOUT_SECONDS),
+        start_to_close_timeout=timedelta(seconds=IMAGE_TARGET_PULL_TIMEOUT_SECONDS),
         heartbeat_timeout=timedelta(minutes=3),
         retry_policy=retry_policy,
     )
@@ -119,7 +119,7 @@ async def prove_staging_visibility(
         CheckStagingVisibilityInput(
             staging_root=staging_root,
             probe_image="",
-            timeout_seconds=DEFAULT_PROBE_TIMEOUT_SECONDS,
+            timeout_seconds=IMAGE_TARGET_PROBE_TIMEOUT_SECONDS,
             scan_id=scan_id,
         ),
         start_to_close_timeout=timedelta(minutes=2),

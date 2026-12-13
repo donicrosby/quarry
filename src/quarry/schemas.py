@@ -780,6 +780,14 @@ IMAGE_TARGET_INPUT_PLACEHOLDER = "{input}"
 IMAGE_TARGET_MIN_TIME_LIMIT_SECONDS = 1
 IMAGE_TARGET_MAX_TIME_LIMIT_SECONDS = 60
 
+#: Start-to-close budget of an image pull, in seconds. Large images are minutes
+#: of transfer; no run is timed against this wait.
+IMAGE_TARGET_PULL_TIMEOUT_SECONDS = 1800
+
+#: Wall-clock bound of the staging-visibility probe (seconds), mirroring the
+#: benchmark verifier's per-command wait.
+IMAGE_TARGET_PROBE_TIMEOUT_SECONDS = 10
+
 
 class ImageTargetSpec(BaseModel):
     """A scan's prebuilt-image target, as submitted and recorded with the scan.

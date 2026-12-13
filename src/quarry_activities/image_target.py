@@ -43,6 +43,8 @@ from quarry.egress import (
 )
 from quarry.schemas import (
     IMAGE_TARGET_INPUT_PLACEHOLDER,
+    IMAGE_TARGET_PROBE_TIMEOUT_SECONDS,
+    IMAGE_TARGET_PULL_TIMEOUT_SECONDS,
     ArtifactKind,
     ArtifactRef,
     RedactionStatus,
@@ -68,7 +70,7 @@ from quarry_models.redaction import Scrubber
 
 #: Start-to-close budget of a pull, in seconds. Large images are minutes of
 #: transfer; no run is timed against this wait.
-PULL_TIMEOUT_SECONDS = 1800
+PULL_TIMEOUT_SECONDS = IMAGE_TARGET_PULL_TIMEOUT_SECONDS
 
 #: Default container runtime image for the visibility probe: the container
 #: tier's own runtime, which carries a shell utility but no build toolchain.
@@ -81,7 +83,7 @@ STAGING_PROBE_CONTAINER_PATH = "/tmp/quarry-staging-marker"
 STAGING_PROBE_ARGV: tuple[str, ...] = ("cat", STAGING_PROBE_CONTAINER_PATH)
 
 #: Default probe wall-clock bound, mirroring the benchmark verifier's command wait.
-DEFAULT_PROBE_TIMEOUT_SECONDS = 10
+DEFAULT_PROBE_TIMEOUT_SECONDS = IMAGE_TARGET_PROBE_TIMEOUT_SECONDS
 
 #: Docker CLI exit codes that mean the engine never ran the target command.
 INFRASTRUCTURE_EXIT_CODES: frozenset[int] = frozenset({125, 126, 127})
