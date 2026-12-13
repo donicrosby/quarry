@@ -23,8 +23,8 @@
 
 ## 3. Verify
 
-- [ ] 3.1 Red proof: each new test fails before the build box it pins and passes after — proof: the recorded failing run per build box, kept with the build evidence
-- [ ] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`, the vulture allowlist check, the pytest shards, `bash scripts/openspec-validate.sh` — proof: the recorded output of each
+- [x] 3.1 Red proof: each new test fails before the build box it pins and passes after — proof: the recorded failing run per build box, kept with the build evidence
+- [x] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`, the vulture allowlist check, the pytest shards, `bash scripts/openspec-validate.sh` — proof: the recorded output of each
 
 ## 4. Review
 
