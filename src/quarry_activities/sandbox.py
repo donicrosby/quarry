@@ -32,8 +32,9 @@ real user ID on the whole machine, so a fixed value fails every sandboxed fork
 on an account that already runs more processes than the value.  The limit is
 therefore the invoking user's current process count plus a fixed allowance
 (:data:`NPROC_ALLOWANCE`): it bounds what the sandboxed command may add while
-leaving the rest of the account alone.  The count is measured over the soft
-limit before the spawn, in a stdlib-only helper process
+leaving the rest of the account alone.  Both the soft and the hard limit are
+set to it, so the sandboxed command cannot raise its own cap.  The count is
+measured over the soft limit before the spawn, in a stdlib-only helper process
 (:mod:`quarry_activities.nproc_probe`), because ``setrlimit`` is process wide
 and activities share a thread pool.  A limit that cannot be applied refuses the
 run with :class:`SandboxLimitError` before anything executes.  The kernel does
@@ -256,15 +257,17 @@ def _redact_env_dump_output(raw_stdout: str) -> str:
     return f"{matching} environment variables present (redacted)"
 
 
-def _set_rlimits(nproc_limit: int | None = None, nproc_hard: int | None = None) -> None:
+def _set_rlimits(nproc_limit: int | None = None) -> None:
     """preexec_fn: apply POSIX resource limits inside the child process.
 
-    *nproc_limit* / *nproc_hard* are precomputed by the parent (the invoking
-    user's process count plus :data:`NPROC_ALLOWANCE`, and the inherited hard
-    limit); both are None when the process count could not be measured because
-    the platform has no ``resource`` module.  This function only applies
-    numbers — the search that produces them runs in a helper process, never
-    here: this runs in a forked child of a multithreaded parent.
+    *nproc_limit* is precomputed by the parent (the invoking user's process
+    count plus :data:`NPROC_ALLOWANCE`), and None when the platform has no
+    ``resource`` module.  The NPROC limit is applied to both the soft and the
+    hard limit, as the CPU and address-space limits are: the sandboxed command
+    can never raise it, so the allowance is a cap rather than a starting point.
+    This function only applies numbers — the search that produces them runs in
+    a helper process, never here: this runs in a forked child of a
+    multithreaded parent.
     """
     try:
         import resource
@@ -273,9 +276,9 @@ def _set_rlimits(nproc_limit: int | None = None, nproc_hard: int | None = None) 
         resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
         # 512 MB virtual address space
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
-        # count + allowance processes for the invoking user
-        if nproc_limit is not None and nproc_hard is not None:
-            resource.setrlimit(resource.RLIMIT_NPROC, (nproc_limit, nproc_hard))
+        # count + allowance processes for the invoking user, soft and hard
+        if nproc_limit is not None:
+            resource.setrlimit(resource.RLIMIT_NPROC, (nproc_limit, nproc_limit))
     except (AttributeError, ValueError):
         # resource module not available (Windows); rlimits best-effort only.
         pass
@@ -414,9 +417,7 @@ class LocalSubprocessSandbox:
         start = time.monotonic()
         timed_out = False
         preexec_fn = (
-            _set_rlimits
-            if nproc_limits is None
-            else functools.partial(_set_rlimits, nproc_limits[0], nproc_limits[1])
+            _set_rlimits if nproc_limits is None else functools.partial(_set_rlimits, nproc_limits)
         )
         try:
             proc = subprocess.run(
@@ -463,14 +464,14 @@ class LocalSubprocessSandbox:
             timed_out=timed_out,
         )
 
-    def _measure_nproc_limits(self) -> tuple[int, int] | None:
-        """Measure the invoking user's process count and compute the NPROC limits.
+    def _measure_nproc_limits(self) -> int | None:
+        """Measure the invoking user's process count and compute the NPROC limit.
 
-        Returns ``(count + NPROC_ALLOWANCE, inherited hard limit)``, or None on a
-        platform without the ``resource`` module (no measurement and no limits,
-        as before).  The count is measured in a stdlib-only helper process, so no
-        limit change ever touches this process or a sibling activity thread; the
-        helper is bounded by :data:`PROBE_HELPER_TIMEOUT_SECONDS`.
+        Returns ``count + NPROC_ALLOWANCE``, or None on a platform without the
+        ``resource`` module (no measurement and no limits, as before).  The
+        count is measured in a stdlib-only helper process, so no limit change
+        ever touches this process or a sibling activity thread; the helper is
+        bounded by :data:`PROBE_HELPER_TIMEOUT_SECONDS`.
 
         A count that cannot be measured, or a computed limit above the inherited
         hard limit, raises :class:`SandboxLimitError` naming the cause — before
@@ -509,7 +510,7 @@ class LocalSubprocessSandbox:
         if hard >= 0 and limit > hard:
             msg = f"computed process limit {limit} exceeds the inherited hard limit {hard}"
             raise SandboxLimitError(msg)
-        return limit, hard
+        return limit
 
     def _validate_command(self, command: str) -> None:
         if command not in _COMMAND_ALLOWLIST:
