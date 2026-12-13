@@ -121,7 +121,7 @@ async def test_start_scan_posts_scan_request(client_context: ClientTestContext) 
     assert len(client_context.temporal_client.started_workflows) == 1
     started_workflow = client_context.temporal_client.started_workflows[0]
     assert started_workflow.workflow == "RunScanWorkflow"
-    assert started_workflow.workflow_id == response["scan_id"]
+    assert started_workflow.workflow_id == f"quarry-scan-{response['scan_id']}"
     scan_input = started_workflow.scan_input
     assert isinstance(scan_input, RunScanInput)
     assert scan_input.repo_path == "/tmp/example-repo"
@@ -164,6 +164,20 @@ async def test_start_scan_without_vuln_classes_uses_defaults(
     assert scan_input.vuln_classes == []
 
 
+async def test_start_scan_benchmark_label_reaches_the_workflow_id(
+    client_context: ClientTestContext,
+) -> None:
+    response = await client_context.client.start_scan(
+        repo_path="/tmp/example-repo",
+        benchmark=True,
+        benchmark_label="arvo:47101",
+    )
+
+    assert response["status"] == "RUNNING"
+    started_workflow = client_context.temporal_client.started_workflows[0]
+    assert started_workflow.workflow_id == (f"quarry-test-arvo-47101-{response['scan_id']}")
+
+
 async def test_start_diff_scan_posts_diff_scan_request(
     client_context: ClientTestContext,
 ) -> None:
@@ -178,7 +192,7 @@ async def test_start_diff_scan_posts_diff_scan_request(
     assert len(client_context.temporal_client.started_workflows) == 1
     started_workflow = client_context.temporal_client.started_workflows[0]
     assert started_workflow.workflow == "RunDiffScanWorkflow"
-    assert started_workflow.workflow_id == response["scan_id"]
+    assert started_workflow.workflow_id == f"quarry-scan-{response['scan_id']}"
     assert started_workflow.scan_input == RunDiffScanInput(
         scan_id=response["scan_id"],
         repo_path="/tmp/example-repo",
@@ -219,14 +233,15 @@ async def test_list_scans_returns_scan_summary_models(client_context: ClientTest
 
 
 async def test_get_scan_status_parses_sse_stage_data(client_context: ClientTestContext) -> None:
-    client_context.temporal_client.workflow_handles["scan-1"] = RecordingWorkflowHandle(
+    # No scan row yet: the resolution computes the fresh scan's first id.
+    client_context.temporal_client.workflow_handles["quarry-scan-scan-1"] = RecordingWorkflowHandle(
         ["DISCOVERING", "COMPLETED"]
     )
 
     status = await client_context.client.get_scan_status("scan-1")
 
     assert status == {"stage": "DISCOVERING"}
-    assert client_context.temporal_client.workflow_handles["scan-1"].query_names == [
+    assert client_context.temporal_client.workflow_handles["quarry-scan-scan-1"].query_names == [
         "get_stage",
         "get_stage",
     ]

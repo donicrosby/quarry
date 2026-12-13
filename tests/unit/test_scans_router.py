@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -103,7 +104,7 @@ async def test_start_scan_starts_temporal_workflow(scan_api: ScanApiTestContext)
     assert len(scan_api.temporal_client.started_workflows) == 1
     started_workflow = scan_api.temporal_client.started_workflows[0]
     assert started_workflow.workflow == "RunScanWorkflow"
-    assert started_workflow.workflow_id == body["scan_id"]
+    assert started_workflow.workflow_id == f"quarry-scan-{body['scan_id']}"
     assert started_workflow.task_queue == "quarry-control"
     scan_input = started_workflow.scan_input
     assert isinstance(scan_input, RunScanInput)
@@ -146,6 +147,54 @@ async def test_start_scan_survives_directory_shaped_config_candidate(
     assert len(scan_api.temporal_client.started_workflows) == 1
 
 
+async def test_start_scan_benchmark_label_names_the_test_run(
+    scan_api: ScanApiTestContext,
+) -> None:
+    response = await scan_api.client.post(
+        "/scans",
+        json={
+            "repo_path": "/tmp/example-repo",
+            "benchmark": True,
+            "benchmark_label": "arvo:47101",
+        },
+    )
+
+    assert response.status_code == 201
+    scan_id = response.json()["scan_id"]
+    started_workflow = scan_api.temporal_client.started_workflows[0]
+    assert started_workflow.workflow_id == f"quarry-test-arvo-47101-{scan_id}"
+
+
+async def test_start_scan_benchmark_without_a_label_falls_back(
+    scan_api: ScanApiTestContext,
+) -> None:
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "benchmark": True},
+    )
+
+    assert response.status_code == 201
+    scan_id = response.json()["scan_id"]
+    assert scan_api.temporal_client.started_workflows[0].workflow_id == f"quarry-test-{scan_id}"
+
+
+async def test_start_scan_label_slugging_to_nothing_falls_back(
+    scan_api: ScanApiTestContext,
+) -> None:
+    response = await scan_api.client.post(
+        "/scans",
+        json={
+            "repo_path": "/tmp/example-repo",
+            "benchmark": True,
+            "benchmark_label": "!!!",
+        },
+    )
+
+    assert response.status_code == 201
+    scan_id = response.json()["scan_id"]
+    assert scan_api.temporal_client.started_workflows[0].workflow_id == f"quarry-test-{scan_id}"
+
+
 async def test_resume_scan_starts_temporal_workflow(scan_api: ScanApiTestContext) -> None:
     seed_scan_database(scan_api.db_path, status=ScanStatus.CANCELLED)
 
@@ -158,6 +207,8 @@ async def test_resume_scan_starts_temporal_workflow(scan_api: ScanApiTestContext
     started_workflow = scan_api.temporal_client.started_workflows[0]
     assert started_workflow.workflow == "RunScanWorkflow"
     assert started_workflow.workflow_id.startswith("scan-1-resume-")
+    recorded = QuarryRepository(scan_api.db_path).load_scan("scan-1").metadata["workflow_id"]
+    assert recorded == started_workflow.workflow_id
     scan_input = started_workflow.scan_input
     assert isinstance(scan_input, RunScanInput)
     assert scan_input.repo_path == "/tmp/example-repo"
@@ -176,6 +227,41 @@ async def test_resume_scan_starts_temporal_workflow(scan_api: ScanApiTestContext
     assert scan_input.prove_max_concurrent == (
         load_quarry_config().scan_defaults.prove_max_concurrent
     )
+
+
+async def test_resume_uses_the_recorded_workflow_id_as_the_base(
+    scan_api: ScanApiTestContext,
+) -> None:
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        metadata={"workflow_id": "quarry-scan-scan-1"},
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    started_workflow = scan_api.temporal_client.started_workflows[0]
+    assert started_workflow.workflow_id.startswith("quarry-scan-scan-1-resume-")
+    recorded = QuarryRepository(scan_api.db_path).load_scan("scan-1").metadata["workflow_id"]
+    assert recorded == started_workflow.workflow_id
+
+
+async def test_resume_of_a_resumed_run_carries_a_single_suffix(
+    scan_api: ScanApiTestContext,
+) -> None:
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        metadata={"workflow_id": f"scan-1-resume-{uuid4()}"},
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    workflow_id = scan_api.temporal_client.started_workflows[0].workflow_id
+    assert workflow_id.startswith("scan-1-resume-")
+    assert workflow_id.count("-resume-") == 1
 
 
 async def test_resume_scan_returns_404_for_unknown_scan(scan_api: ScanApiTestContext) -> None:
@@ -306,7 +392,7 @@ async def test_start_diff_scan_starts_temporal_workflow(scan_api: ScanApiTestCon
     assert len(scan_api.temporal_client.started_workflows) == 1
     started_workflow = scan_api.temporal_client.started_workflows[0]
     assert started_workflow.workflow == "RunDiffScanWorkflow"
-    assert started_workflow.workflow_id == body["scan_id"]
+    assert started_workflow.workflow_id == f"quarry-scan-{body['scan_id']}"
     assert started_workflow.task_queue == "quarry-control"
     assert started_workflow.scan_input == RunDiffScanInput(
         scan_id=body["scan_id"],
@@ -385,6 +471,7 @@ def seed_scan_database(
     status: ScanStatus = ScanStatus.COMPLETED,
     include_findings: bool = False,
     image_target: ImageTargetSpec | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> None:
     repository = QuarryRepository(db_path)
     now = datetime(2026, 1, 1, tzinfo=UTC)
@@ -403,7 +490,7 @@ def seed_scan_database(
         status=status,
         image_target=image_target,
         created_at=now,
-        metadata={"repo_path": "/tmp/example-repo"},
+        metadata={"repo_path": "/tmp/example-repo", **(metadata or {})},
     )
     repository.create_scan(scan, target)
 

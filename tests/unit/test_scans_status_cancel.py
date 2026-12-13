@@ -64,7 +64,8 @@ async def scan_api(tmp_path: Path) -> AsyncGenerator[ScanStatusCancelTestContext
 
 
 async def test_scan_status_streams_stage_updates(scan_api: ScanStatusCancelTestContext) -> None:
-    scan_api.temporal_client.workflow_handles["scan-1"] = RecordingWorkflowHandle(
+    # No scan row yet: a fresh scan's first id is computable from the scan id.
+    scan_api.temporal_client.workflow_handles["quarry-scan-scan-1"] = RecordingWorkflowHandle(
         ["DISCOVERING", "COMPLETED"]
     )
 
@@ -74,10 +75,40 @@ async def test_scan_status_streams_stage_updates(scan_api: ScanStatusCancelTestC
     assert response.headers["content-type"].startswith("text/event-stream")
     assert 'event: stage_update\r\ndata: {"stage": "DISCOVERING"}' in response.text
     assert 'event: done\r\ndata: {"stage": "COMPLETED"}' in response.text
-    assert scan_api.temporal_client.workflow_handles["scan-1"].query_names == [
+    assert scan_api.temporal_client.workflow_handles["quarry-scan-scan-1"].query_names == [
         "get_stage",
         "get_stage",
     ]
+
+
+async def test_scan_status_resolves_the_recorded_workflow_id(
+    scan_api: ScanStatusCancelTestContext,
+) -> None:
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        metadata={"workflow_id": "scan-1-resume-run"},
+    )
+    scan_api.temporal_client.workflow_handles["scan-1-resume-run"] = RecordingWorkflowHandle(
+        ["COMPLETED"]
+    )
+
+    response = await scan_api.client.get("/scans/scan-1/status")
+
+    assert response.status_code == 200
+    assert 'event: stage_update\r\ndata: {"stage": "COMPLETED"}' in response.text
+
+
+async def test_scan_status_falls_back_to_the_scan_id_without_a_record(
+    scan_api: ScanStatusCancelTestContext,
+) -> None:
+    seed_scan_database(scan_api.db_path, status=ScanStatus.RUNNING)
+    scan_api.temporal_client.workflow_handles["scan-1"] = RecordingWorkflowHandle(["COMPLETED"])
+
+    response = await scan_api.client.get("/scans/scan-1/status")
+
+    assert response.status_code == 200
+    assert 'event: stage_update\r\ndata: {"stage": "COMPLETED"}' in response.text
 
 
 async def test_cancel_scan_cancels_temporal_workflow(
@@ -91,6 +122,23 @@ async def test_cancel_scan_cancels_temporal_workflow(
 
     assert response.status_code == 202
     assert response.json() == {"scan_id": "scan-1", "status": "CANCELLING"}
+    assert handle.cancelled is True
+
+
+async def test_cancel_scan_reaches_the_recorded_workflow_id(
+    scan_api: ScanStatusCancelTestContext,
+) -> None:
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.RUNNING,
+        metadata={"workflow_id": "scan-1-resume-run"},
+    )
+    handle = RecordingWorkflowHandle()
+    scan_api.temporal_client.workflow_handles["scan-1-resume-run"] = handle
+
+    response = await scan_api.client.post("/scans/scan-1/cancel")
+
+    assert response.status_code == 202
     assert handle.cancelled is True
 
 
@@ -114,7 +162,12 @@ async def test_cancel_scan_returns_404_for_unknown_scan(
     assert response.json() == {"detail": "Scan not found"}
 
 
-def seed_scan_database(db_path: Path, *, status: ScanStatus) -> None:
+def seed_scan_database(
+    db_path: Path,
+    *,
+    status: ScanStatus,
+    metadata: dict[str, object] | None = None,
+) -> None:
     repository = QuarryRepository(db_path)
     now = datetime(2026, 1, 1, tzinfo=UTC)
     target = Target(
@@ -131,6 +184,6 @@ def seed_scan_database(db_path: Path, *, status: ScanStatus) -> None:
         profile=local_scan_profile(),
         status=status,
         created_at=now,
-        metadata={"repo_path": "/tmp/example-repo"},
+        metadata={"repo_path": "/tmp/example-repo", **(metadata or {})},
     )
     repository.create_scan(scan, target)
