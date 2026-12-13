@@ -20,21 +20,21 @@ where no engine answers, the house idiom of the three live modules). "Red on mai
 the measured state today; each test fails against `main`'s command and passes once the
 walls are built.
 
-- [ ] 3.1 Process cap: `test_default_run_refuses_fork_past_allowance` — the payload forks 300 sleeping children and reports the count and first refusal; red on main: "started 300 of 300, never refused" (no per-container limit; measured 200 of 200 start); green: the kernel refuses the start beyond the allowance and the refusal (EAGAIN) is in stderr.
-- [ ] 3.2 Read-only root: `test_default_run_refuses_write_inside_container_fs` — the payload writes a file at the container root; red on main: the write succeeds; green: refused `Read-only file system`, while work-dir and `/tmp` writes succeed.
-- [ ] 3.3 Raw socket without a canary: `test_default_run_refuses_raw_socket` — the payload opens `SOCK_RAW`/`IPPROTO_ICMP`; red on main: allowed (the default set keeps `NET_RAW`); green: refused `Operation not permitted`.
-- [ ] 3.4 `chown`: `test_default_run_refuses_chown_to_another_user` — the payload chowns a work-dir file to another uid; red on main: allowed; green: refused `Operation not permitted`.
-- [ ] 3.5 `setuid`: `test_default_run_refuses_setuid` — the payload calls `os.setuid` to another uid; red on main: allowed; green: refused `Operation not permitted`.
-- [ ] 3.6 Setuid binary: `test_setuid_binary_gains_no_privilege` — the payload reads `NoNewPrivs` and execs a setuid-root binary (`su`); red on main: `NoNewPrivs` 0 and the exec'd shell holds the engine's default capabilities; green: `NoNewPrivs` 1, the effective set empty, the binary's privileged operations refused.
-- [ ] 3.7 Fail closed: `test_engine_refusal_fails_the_run` — an unknown flag injected into the built command against the real engine; red on main: `run()` returns a 125 result; green: `SandboxEngineError` naming the engine's error, exactly one engine invocation, no container left behind.
-- [ ] 3.8 Canary regression guard: `test_canary_run_refuses_raw_socket` — already green on main (today's canary drop refuses it, measured); must stay green under the empty set. Not red-first: the tasking's red list named this escape inaccurately, and the design records the finding.
+- [x] 3.1 Process cap: `test_default_run_refuses_fork_past_allowance` — the payload forks 300 sleeping children and reports the count and first refusal; red on main: "started 300 of 300, never refused" (no per-container limit; measured 200 of 200 start); green: the kernel refuses the start beyond the allowance and the refusal (EAGAIN) is in stderr.
+- [x] 3.2 Read-only root: `test_default_run_refuses_write_inside_container_fs` — the payload writes a file at the container root; red on main: the write succeeds; green: refused `Read-only file system`, while work-dir and `/tmp` writes succeed.
+- [x] 3.3 Raw socket without a canary: `test_default_run_refuses_raw_socket` — the payload opens `SOCK_RAW`/`IPPROTO_ICMP`; red on main: allowed (the default set keeps `NET_RAW`); green: refused `Operation not permitted`.
+- [x] 3.4 `chown`: `test_default_run_refuses_chown_to_another_user` — the payload chowns a work-dir file to another uid; red on main: allowed; green: refused `Operation not permitted`.
+- [x] 3.5 `setuid`: `test_default_run_refuses_setuid` — the payload calls `os.setuid` to another uid; red on main: allowed; green: refused `Operation not permitted`.
+- [x] 3.6 Setuid binary: `test_setuid_binary_gains_no_privilege` — the payload reads `NoNewPrivs` and execs a setuid-root binary (`su`); red on main: `NoNewPrivs` 0 and the exec'd shell holds the engine's default capabilities; green: `NoNewPrivs` 1, the effective set empty, the binary's privileged operations refused.
+- [x] 3.7 Fail closed: `test_engine_refusal_fails_the_run` — an unknown flag injected into the built command against the real engine; red on main: `run()` returns a 125 result; green: `SandboxEngineError` naming the engine's error, exactly one engine invocation, no container left behind.
+- [x] 3.8 Canary regression guard: `test_canary_run_refuses_raw_socket` — already green on main (today's canary drop refuses it, measured); must stay green under the empty set. Not red-first: the tasking's red list named this escape inaccurately, and the design records the finding.
 
 ## 4. Honest proofs stay green under the walls
 
 - [ ] 4.1 The three live modules pass under the default walls: `test_egress_policy_live.py` and `test_canary_proof_live.py` run where the engine answers; `test_browser_worker_containment_live.py` runs where its image is present and skips otherwise (the skip and its reason recorded) — proof: the module runs and their counts, on the build tip.
-- [ ] 4.2 Build-and-run in the temporary directory: `test_binary_built_in_tmp_runs` — a static binary compiled at test setup is staged, the payload copies it to `/tmp`, chmods and executes it; a zipapp is built in `/tmp` and run — proof: both outputs asserted (measured shape: `hello-from-tmp`, `zipapp-ok`).
-- [ ] 4.3 Ping without the raw socket: `test_ping_proof_runs_with_empty_caps` — alpine busybox ping and a python datagram ICMP echo under the default walls — proof: the echo reply asserted (measured: exit 0 / reply type 0).
-- [ ] 4.4 Work-dir writable under the walls: `test_workdir_writable_under_walls` — on a worker-owned `tmp_path`, the payload creates a file and modifies a staged input — proof: both succeed (measured after the `a+rwX` widening; without it, creation is refused `EACCES`).
+- [x] 4.2 Build-and-run in the temporary directory: `test_binary_built_in_tmp_runs` — a static binary compiled at test setup is staged, the payload copies it to `/tmp`, chmods and executes it; a zipapp is built in `/tmp` and run — proof: both outputs asserted (measured shape: `hello-from-tmp`, `zipapp-ok`).
+- [x] 4.3 Ping without the raw socket: `test_ping_proof_runs_with_empty_caps` — alpine busybox ping and a python datagram ICMP echo under the default walls — proof: the echo reply asserted (measured: exit 0 / reply type 0).
+- [x] 4.4 Work-dir writable under the walls: `test_workdir_writable_under_walls` — on a worker-owned `tmp_path`, the payload creates a file and modifies a staged input — proof: both succeed (measured after the `a+rwX` widening; without it, creation is refused `EACCES`).
 
 ## 5. Gates and landing
 
