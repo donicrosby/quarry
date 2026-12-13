@@ -19,7 +19,7 @@ import importlib
 import re
 from typing import Any, Protocol, runtime_checkable
 
-from quarry.schemas import AuthProfile, BrowserAction, SuccessCheck
+from quarry.schemas import AuthProfile, BrowserAction, ScopeExclusion, SuccessCheck
 from quarry_activities.credentials import (
     CachedCredential,
     CredentialCache,
@@ -44,7 +44,17 @@ class BrowserSession(Protocol):
     def current_url(self) -> str: ...
     def has_selector(self, selector: str) -> bool: ...
     def has_text(self, text: str) -> bool: ...
+    # Agent-callable browser surfaces. ``get_dom`` returns the
+    # page's visible text (capped), ``get_cookies`` returns metadata only (never
+    # cookie values), and ``execute_js`` evaluates agent-supplied JS under a
+    # hard timeout. ``start_har``/``stop_har`` record HTTP Archive metadata.
+    def get_dom(self, text_cap: int = 100_000) -> str: ...
+    def get_cookies(self) -> list[dict[str, Any]]: ...
+    def execute_js(self, script: str, timeout_ms: int = 5_000) -> Any: ...
+    def start_har(self) -> None: ...
+    def stop_har(self) -> bytes: ...
     def storage_state(self) -> dict[str, Any]: ...
+    def session_storage(self) -> list[list[str]]: ...
     def screenshot(self) -> bytes: ...
     def close(self) -> None: ...
 
@@ -54,6 +64,7 @@ def _playwright_browser_factory(
     allowed_hosts: tuple[str, ...] = (),
     target_host: str = "localhost",
     target_port: int = 80,
+    scope_exclusions: tuple[ScopeExclusion, ...] = (),
     **_: Any,
 ) -> BrowserSession:
     """Default factory — builds a real Playwright session, or errors actionably.
@@ -85,6 +96,7 @@ def _playwright_browser_factory(
             allowed_hosts=tuple(allowed_hosts),
             target_host=target_host,
             target_port=target_port,
+            scope_exclusions=tuple(scope_exclusions),
         )
     except BrowserLaunchError as exc:
         msg = (

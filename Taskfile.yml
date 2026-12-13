@@ -85,6 +85,12 @@ tasks:
       - 'test -n "{{.DIGEST}}" || { echo "set DIGEST=sha256:<digest>"; exit 1; }'
       - cosign sign --yes "ghcr.io/{{.OWNER}}/{{.IMAGE}}@{{.DIGEST}}"
 
+  test-browser:
+    desc: Run the gated real-Chromium e2e suite (requires the browser extra + Chromium).
+    cmds:
+      - uv run playwright install chromium
+      - QUARRY_BROWSER_TESTS=1 uv run pytest tests/integration/test_browser_session_e2e.py tests/integration/test_browser_login_e2e.py -v
+
   hadolint:
     desc: Lint the Dockerfile with hadolint (via docker).
     cmds:
