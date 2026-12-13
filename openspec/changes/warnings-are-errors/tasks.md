@@ -32,17 +32,17 @@
 
 ## 2. Red proofs (build; each proof is its own task; red on main first)
 
-- [ ] 2.1 Warning-test red proof: the subprocess behavioral test in
+- [x] 2.1 Warning-test red proof: the subprocess behavioral test in
   `tests/unit/test_warnings_policy.py` — a generated test raising
   `UserWarning`, run under the repo configuration with `-n 0`, must exit
   nonzero naming the warning. Red on main: today's `filterwarnings` errors
   only `ResourceWarning`, so the generated test passes (exit 0). Proof: both
   runs recorded.
-- [ ] 2.2 Config policy red: the policy assertions `filterwarnings ==
+- [x] 2.2 Config policy red: the policy assertions `filterwarnings ==
   ["error"]` and `asyncio_default_fixture_loop_scope == "function"` fail on
   main (`["error::ResourceWarning"]`, unset). Proof: pytest red on main, green
   after 3.1.
-- [ ] 2.3 Plugin policy red: the policy assertion that the anyio pytest plugin
+- [x] 2.3 Plugin policy red: the policy assertion that the anyio pytest plugin
   is unregistered fails on main (auto-loaded via its `pytest11` entry point).
   Proof: pytest red on main, green after 3.1.
 - [ ] 2.4 Workflow policy red: the policy assertion that the three named steps
@@ -63,7 +63,7 @@
 
 ## 3. Implementation (build)
 
-- [ ] 3.1 `pyproject.toml`: `filterwarnings = ["error"]`; `addopts = "-n auto
+- [x] 3.1 `pyproject.toml`: `filterwarnings = ["error"]`; `addopts = "-n auto
   -p no:anyio"`; `asyncio_default_fixture_loop_scope = "function"`
   (design.md D1–D3). Proof: 2.1–2.3 green; the sample files run with zero
   warnings under the configuration alone.
@@ -80,7 +80,7 @@
 - [ ] 3.4 `.github/workflows/ci.yml`: `PYTHONWARNINGS=error` on the three named
   steps; update the stale comment naming ResourceWarning-as-error (line 142).
   Proof: 2.4 green; the three steps exit 0 locally under the env var.
-- [ ] 3.5 `tests/unit/test_warnings_policy.py` complete: the config assertions,
+- [x] 3.5 `tests/unit/test_warnings_policy.py` complete: the config assertions,
   the live plugin assertion, the anyio-importable assertion, the filter-shape
   assertion (no ignore; any exception filter targeted, with its upstream-issue
   comment), the workflow classification check, the subprocess behavioral proof
