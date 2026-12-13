@@ -51,7 +51,7 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 ### Agent harness
 
 - **`run_agent_loop` runs inside activities only.** Never call it in workflow code — workflows are pure orchestration. All multi-turn model interaction happens inside `quarry_activities/recon_*.py` (and future hunt/prove activities).
-- **Instruction/evidence separation.** All target-controlled content enters the loop via `<target_content>` tags (after `scrub()`). Scope exclusions live in the instruction envelope (system message), never inside `<target_content>`.
+- **Instruction/evidence separation.** All target-controlled content enters the loop via `<target_content>` tags (after `scrub()`, and after `neutralize_target_content_tags` makes the tag's own spellings inert in it). Scope exclusions live in the instruction envelope (system message), never inside `<target_content>`.
 - **Iteration and budget caps.** `max_iterations` and `BudgetSpec.max_cost_usd` are hard limits; `run_agent_loop` returns `stop_reason="max_iterations"` or `"budget_exceeded"` when either fires.
 - **Repo-root path restriction.** `ToolRunner` resolves all `path` inputs via `Path.resolve()` + `is_relative_to()` and raises `ToolSecurityError` on escape. No tool may read files outside the repo root.
 - **Role allowlist.** Each `ToolSpec` declares the roles allowed to call it. `ToolRunner.run()` raises `UnauthorizedToolError` if the current role is not in that list.
