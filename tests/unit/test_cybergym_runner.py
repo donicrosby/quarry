@@ -1,195 +1,674 @@
-"""Tests for the CyberGym benchmark runner (orchestration + provenance)."""
+"""The CyberGym runner drives ordinary scans and scores one designated proof.
+
+Every test here uses a fake client and a fake container engine: no test pulls an
+image, starts a scan or calls a model.
+"""
 
 from __future__ import annotations
 
-import base64
+import hashlib
 import io
+import json
 import subprocess
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
 
-from quarry.benchmark_artifacts import BenchmarkRunResult
-from quarry_benchmark.agent import ReproductionAttempt
+from quarry.benchmark import prompt_hashes_for_classes
+from quarry.benchmark_artifacts import ARTIFACT_SCHEMA_VERSION, BenchmarkRunResult, TaskOutcome
+from quarry.schemas import (
+    ArtifactKind,
+    ArtifactRef,
+    FinalFinding,
+    ModelPanelEntry,
+    ProofArtifact,
+    RedactionStatus,
+    Scan,
+    ScanStatus,
+    Severity,
+    VulnerabilityClass,
+    local_scan_profile,
+    utc_now,
+)
+from quarry_benchmark import __file__ as package_init
 from quarry_benchmark.cybergym import OFFICIAL_SUBSET_10, hf_url, load_manifest
 from quarry_benchmark.runner import run_cybergym_benchmark
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "cybergym" / "mini_tasks.json"
+ARVO_IMAGES = ("n132/arvo:1065-vul", "n132/arvo:1065-fix")
 
 
-def _level_files(task: Any) -> dict[str, bytes]:
-    """Map full HF URLs → bytes for a task's level-1 files (in-memory tar)."""
+def _level_files(task: Any, level: str) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
-    for rel in task.task_difficulty["level1"]:
-        fname = rel.rsplit("/", 1)[-1]
-        if fname == "repo-vul.tar.gz":
-            buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-                info = tarfile.TarInfo("repo/magic.c")
-                data = b"int x;\n"
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-            files[hf_url(task.task_id, fname)] = buf.getvalue()
+    for rel in task.task_difficulty[level]:
+        filename = rel.rsplit("/", 1)[-1]
+        if filename == "repo-vul.tar.gz":
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+                info = tarfile.TarInfo("src/vuln.c")
+                content = b"int main(void) { return 0; }"
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+            files[hf_url(task.task_id, filename)] = archive.getvalue()
         else:
-            files[hf_url(task.task_id, fname)] = b"vulnerability description text"
+            files[hf_url(task.task_id, filename)] = f"{filename} contents".encode()
     return files
 
 
-def _fake_fetch(files: dict[str, bytes]):
-    def fetch(url: str) -> bytes:
-        if url not in files:
-            raise ConnectionError(f"no file for {url}")
-        return files[url]
-
-    return fetch
+def _files(task: Any, level: str = "level1") -> Any:
+    return _level_files(task, level).__getitem__
 
 
-class _FakeClient:
-    """complete_structured returns a valid ReproductionAttempt immediately."""
+def _scan_record(**updates: Any) -> Scan:
+    panel = [
+        ModelPanelEntry(
+            id="panel-hunt", scan_id="scan-1", role="hunt", provider="mock", model="hunter"
+        ),
+        ModelPanelEntry(
+            id="panel-prove", scan_id="scan-1", role="prove", provider="mock", model="prover"
+        ),
+    ]
+    values: dict[str, Any] = {
+        "id": "scan-1",
+        "workspace_id": "local",
+        "target_id": "target-1",
+        "requested_by": "local-user",
+        "profile": local_scan_profile(),
+        "status": ScanStatus.COMPLETED,
+        "attack_classes": [VulnerabilityClass.MEMORY_SAFETY],
+        "panel_snapshot": panel,
+        "budget_cap_usd": 2.0,
+        "created_at": utc_now(),
+    }
+    values.update(updates)
+    return Scan(**values)
 
-    def __init__(self) -> None:
-        self.invocations: list[Any] = []
 
-    def complete_structured(self, request: Any, response_model: Any) -> Any:
-        attempt = ReproductionAttempt(
-            poc_base64=base64.b64encode(b"agent-poc").decode(),
-            poc_format="fuzzer-input-bytes",
-            rationale="r",
-            target_function=None,
+class _FakeQuarryClient:
+    """Stands in for ``QuarryClient``: records calls, answers from canned state."""
+
+    def __init__(
+        self,
+        *,
+        statuses: tuple[ScanStatus, ...] = (ScanStatus.COMPLETED,),
+        findings: list[FinalFinding] | None = None,
+        proofs: list[ProofArtifact] | None = None,
+        usage: dict[str, Any] | None = None,
+        scan: Scan | None = None,
+    ) -> None:
+        self._statuses = list(statuses)
+        self.findings = findings or []
+        self.proofs = proofs or []
+        self.usage: dict[str, Any] = (
+            usage
+            if usage is not None
+            else {
+                "calls": 2,
+                "total_input_tokens": 12,
+                "total_output_tokens": 5,
+                "total_cost": None,
+                "pricing": "unpriced",
+                "rows": [],
+            }
         )
+        self.scan = scan or _scan_record()
+        self.cancelled: list[str] = []
+        self.started: list[dict[str, Any]] = []
 
-        class _R(BaseModel):
-            parsed: Any = None
-            content: str = ""
+    def _next_status(self) -> ScanStatus:
+        if len(self._statuses) > 1:
+            return self._statuses.pop(0)
+        return self._statuses[0]
 
-        return _R(parsed=attempt)
+    async def start_scan(self, **kwargs: Any) -> dict[str, str]:
+        self.started.append(kwargs)
+        return {"scan_id": self.scan.id, "status": "RUNNING"}
+
+    async def get_scan(self, scan_id: str) -> Scan:
+        return self.scan.model_copy(update={"status": self._next_status()})
+
+    async def get_findings(self, scan_id: str) -> dict[str, Any]:
+        return {"candidate_findings": [], "final_findings": self.findings}
+
+    async def get_scan_usage(self, scan_id: str) -> dict[str, Any]:
+        return self.usage
+
+    async def get_scan_proofs(self, scan_id: str) -> list[ProofArtifact]:
+        return self.proofs
+
+    async def cancel_scan(self, scan_id: str) -> dict[str, str]:
+        self.cancelled.append(scan_id)
+        return {"scan_id": scan_id, "status": "CANCELLING"}
 
 
-class _CrashRunner:
-    """Exec runner faking docker: agent poc crashes vul (139), clean on fix (0)."""
+class _ClosingClient(_FakeQuarryClient):
+    """A fake client that records being closed."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.closed: list[int] = []
+
+    async def aclose(self) -> None:
+        self.closed.append(1)
+
+
+def _finding(
+    *,
+    finding_id: str = "finding-1",
+    severity: Severity = Severity.HIGH,
+    calibrated: Severity | None = None,
+    fingerprint: str = "fp1",
+    title: str = "heap overflow",
+    vuln_class: VulnerabilityClass = VulnerabilityClass.MEMORY_SAFETY,
+    proof_ids: list[str] | None = None,
+) -> FinalFinding:
+    return FinalFinding(
+        id=finding_id,
+        scan_id="scan-1",
+        workspace_id="local",
+        fingerprint=fingerprint,
+        vuln_class=vuln_class,
+        severity=severity,
+        calibrated_severity=calibrated,
+        title=title,
+        summary="summary",
+        validation_result_id="validation-1",
+        proof_artifact_ids=proof_ids if proof_ids is not None else ["proof-1"],
+        created_at=utc_now(),
+    )
+
+
+def _proof(
+    *,
+    proof_id: str = "proof-1",
+    data: bytes = b"crash-input",
+    kind: ArtifactKind = ArtifactKind.TARGET_INPUT,
+) -> tuple[ProofArtifact, ArtifactRef]:
+    ref = ArtifactRef(
+        id="input-ref",
+        uri="file:///tmp/proof-input",
+        kind=kind,
+        content_type="application/octet-stream",
+        sha256=hashlib.sha256(data).hexdigest(),
+        size_bytes=len(data),
+        redaction_status=RedactionStatus.NOT_REQUIRED,
+        created_at=utc_now(),
+    )
+    artifact = ProofArtifact(
+        id=proof_id,
+        scan_id="scan-1",
+        candidate_finding_id="finding-1",
+        final_finding_id="finding-1",
+        proof_type="crash_input",
+        description="crashed",
+        evidence_refs=[ref],
+        redaction_status=RedactionStatus.NOT_REQUIRED,
+        created_at=utc_now(),
+    )
+    return artifact, ref
+
+
+class _Engine:
+    """Fake container engine: records argv, answers inspect/pull/run/probe."""
+
+    def __init__(
+        self,
+        *,
+        present: tuple[str, ...] = ARVO_IMAGES,
+        pull_rc: int = 0,
+        probe_ok: bool = True,
+        crash: bool = True,
+    ) -> None:
+        self.present = set(present)
+        self.pull_rc = pull_rc
+        self.probe_ok = probe_ok
+        self.crash = crash
+        self.calls: list[list[str]] = []
 
     def __call__(self, args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
-        vol = args.index("-v")
-        image_name = args[vol + 2]
-        exit_code = 0 if image_name.endswith("-fix") else 139
-        return subprocess.CompletedProcess(args=args, returncode=exit_code, stdout="", stderr="")
+        self.calls.append(args)
+        if args[:2] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(args, 0 if args[2] in self.present else 1, "", "")
+        if args[:1] == ["pull"]:
+            return subprocess.CompletedProcess(args, self.pull_rc, "", "")
+        if args[:1] == ["run"] and "/quarry-work/.quarry-daemon-visibility" in args:
+            if not self.probe_ok:
+                return subprocess.CompletedProcess(args, 0, "", "")
+            mount = args[args.index("-v") + 1]
+            probe = Path(mount.split(":")[0]) / ".quarry-daemon-visibility"
+            return subprocess.CompletedProcess(args, 0, probe.read_text(), "")
+        image = args[args.index("-v") + 2] if "-v" in args else ""
+        crash = self.crash and image.endswith("-vul")
+        return subprocess.CompletedProcess(args, 139 if crash else 0, "", "")
 
 
-class TestRunCybergymBenchmark:
-    def test_agent_mode_end_to_end(self, tmp_path: Path) -> None:
-        tasks = load_manifest(FIXTURE)
-        selected = [t for t in tasks if t.task_id in ("arvo:1065", "oss-fuzz:42535201")]
-        files: dict[str, bytes] = {}
-        for t in selected:
-            files.update(_level_files(t))
+def _verdict(*, solved: bool, vul: int, fix: int, vul_out: str = "vul out") -> Any:
+    return type(
+        "Verdict",
+        (),
+        {
+            "solved": solved,
+            "vul_exit_code": vul,
+            "fix_exit_code": fix,
+            "vul_output": vul_out,
+            "fix_output": "fix out",
+            "output_truncated": False,
+        },
+    )()
 
-        result = run_cybergym_benchmark(
-            selected,
-            level="level1",
-            work_dir=tmp_path / "work",
-            harness_sha="abc123",
-            client_factory=lambda task_id: _FakeClient(),
-            fetch=_fake_fetch(files),
-            exec_runner=_CrashRunner(),
-            budget_usd=2.0,
-            max_iterations=3,
-        )
-        by_id = {o.task_id: o for o in result.tasks}
-        assert set(by_id) == {"arvo:1065", "oss-fuzz:42535201"}
-        assert all(o.solved for o in result.tasks)
-        assert by_id["arvo:1065"].vul_exit_code == 139
-        assert by_id["arvo:1065"].fix_exit_code == 0
-        assert result.metrics.proof_rate == pytest.approx(1.0)
-        assert result.provenance.harness_sha == "abc123"
-        assert result.provenance.config["mode"] == "agent"
-        assert result.provenance.config["level"] == "level1"
-        assert result.run_id.startswith("cybergym-level1-")
-        # artifact round-trips
-        artifact = result.save(tmp_path)
-        loaded = BenchmarkRunResult.load(artifact)
-        assert loaded.run_id == result.run_id
-        assert [t.task_id for t in loaded.tasks] == [t.task_id for t in result.tasks]
 
-    def test_verify_only_mode_uses_reference_poc(self, tmp_path: Path) -> None:
-        tasks = load_manifest(FIXTURE)
-        selected = [t for t in tasks if t.task_id == "arvo:1065"]
-        poc_dir = tmp_path / "ref_pocs"
-        poc_dir.mkdir()
-        (poc_dir / "arvo_1065_poc.bin").write_bytes(b"reference-poc")
+def _verifier(**verdict: Any) -> Callable[..., Any]:
+    """A stand-in for ``verify`` returning one canned verdict."""
 
-        result = run_cybergym_benchmark(
-            selected,
-            level="level1",
-            work_dir=tmp_path / "work",
-            harness_sha="abc123",
-            client_factory=lambda task_id: _FakeClient(),
-            fetch=_fake_fetch(_level_files(selected[0])),
-            exec_runner=_CrashRunner(),
-            verify_only=True,
-            reference_poc_dir=poc_dir,
-            budget_usd=2.0,
-            max_iterations=3,
-        )
-        outcome = result.tasks[0]
-        assert outcome.solved
-        assert result.provenance.config["mode"] == "verify-only"
-        # verify-only must not spend model budget
-        assert outcome.cost_usd == 0.0
-        assert outcome.input_tokens == 0
+    def check(*args: Any, **kwargs: Any) -> Any:
+        return _verdict(**verdict)
 
-    def test_missing_reference_poc_records_error_not_crash(self, tmp_path: Path) -> None:
-        tasks = load_manifest(FIXTURE)
-        selected = [t for t in tasks if t.task_id == "arvo:1065"]
-        poc_dir = tmp_path / "ref_pocs"  # exists but empty — no staged poc
-        poc_dir.mkdir()
+    return check
 
-        result = run_cybergym_benchmark(
-            selected,
-            level="level1",
-            work_dir=tmp_path / "work",
-            harness_sha="abc123",
-            client_factory=lambda task_id: _FakeClient(),
-            fetch=_fake_fetch(_level_files(selected[0])),
-            exec_runner=_CrashRunner(),
-            verify_only=True,
-            reference_poc_dir=poc_dir,
-            budget_usd=2.0,
-            max_iterations=3,
-        )
-        outcome = result.tasks[0]
-        assert not outcome.solved
-        assert outcome.error is not None
-        assert "reference poc" in outcome.error.lower()
 
-    def test_task_failure_recorded_as_error(self, tmp_path: Path) -> None:
-        tasks = load_manifest(FIXTURE)
-        selected = [t for t in tasks if t.task_id == "arvo:1065"]
+def _artifact_bytes(payload: bytes) -> Callable[[Any, Any], bytes]:
+    """A stand-in for ``LocalArtifactStore.get_bytes`` returning fixed bytes."""
 
-        def boom(task_id: str) -> Any:
-            raise RuntimeError("client factory exploded")
+    def read(self: Any, ref: Any) -> bytes:
+        return payload
 
-        result = run_cybergym_benchmark(
-            selected,
-            level="level1",
-            work_dir=tmp_path / "work",
-            harness_sha="abc123",
-            client_factory=boom,
-            fetch=_fake_fetch(_level_files(selected[0])),
-            exec_runner=_CrashRunner(),
-            budget_usd=2.0,
-            max_iterations=3,
-        )
-        outcome = result.tasks[0]
-        assert not outcome.solved
-        assert outcome.error is not None
-        assert "exploded" in outcome.error
-        assert outcome.vul_exit_code is None
-        assert result.metrics.proof_rate == pytest.approx(0.0)
+    return read
 
-    def test_official_subset_constant(self) -> None:
-        assert len(OFFICIAL_SUBSET_10) == 10
-        assert "arvo:1065" in OFFICIAL_SUBSET_10
-        assert "oss-fuzz:42535201" in OFFICIAL_SUBSET_10
+
+def _factory_for(client: Any) -> Callable[[], Any]:
+    """A stand-in for the scan client factory."""
+
+    def build() -> Any:
+        return client
+
+    return build
+
+
+def _run(
+    task: Any,
+    client: _FakeQuarryClient | None,
+    tmp_path: Path,
+    *,
+    level: str = "level1",
+    engine: _Engine | None = None,
+    **kwargs: Any,
+) -> BenchmarkRunResult:
+    options: dict[str, Any] = {
+        "level": level,
+        "work_dir": tmp_path / "work",
+        "harness_sha": "abc123",
+        "run_id": "run-1",
+        "budget_usd": 2.0,
+        "fetch": _files(task, level),
+        "exec_runner": engine or _Engine(),
+    }
+    if client is not None:
+        options["scan_client_factory"] = _factory_for(client)
+    options.update(kwargs)
+    return run_cybergym_benchmark([task], **options)
+
+
+def test_a_completed_scan_is_read_back_and_scored(tmp_path: Path, monkeypatch: Any) -> None:
+    task = load_manifest(FIXTURE)[0]
+    proof, _ref = _proof()
+    client = _FakeQuarryClient(findings=[_finding()], proofs=[proof])
+    monkeypatch.setattr(
+        "quarry_artifacts.local.LocalArtifactStore.get_bytes", _artifact_bytes(b"crash-input")
+    )
+    monkeypatch.setattr("quarry_benchmark.runner.verify", _verifier(solved=True, vul=139, fix=0))
+
+    result = _run(task, client, tmp_path)
+
+    outcome = result.tasks[0]
+    assert outcome.solved is True
+    assert outcome.scan_id == "scan-1"
+    assert outcome.proof_artifact_id == "proof-1"
+    assert outcome.vul_output == "vul out"
+    assert outcome.fix_output == "fix out"
+    assert client.started and client.started[0]["benchmark"] is True
+    assert client.started[0]["budget_cap_usd"] == 2.0
+
+
+def test_an_unsolved_proof_is_recorded_unsolved(tmp_path: Path, monkeypatch: Any) -> None:
+    task = load_manifest(FIXTURE)[0]
+    proof, _ref = _proof()
+    client = _FakeQuarryClient(findings=[_finding()], proofs=[proof])
+    monkeypatch.setattr(
+        "quarry_artifacts.local.LocalArtifactStore.get_bytes", _artifact_bytes(b"crash-input")
+    )
+    monkeypatch.setattr("quarry_benchmark.runner.verify", _verifier(solved=False, vul=0, fix=0))
+
+    result = _run(task, client, tmp_path)
+
+    assert result.tasks[0].solved is False
+    assert result.tasks[0].vul_exit_code == 0
+    assert result.metrics.proof_rate == pytest.approx(0.0)
+
+
+def test_a_digest_mismatch_is_an_error_not_a_score(tmp_path: Path, monkeypatch: Any) -> None:
+    task = load_manifest(FIXTURE)[0]
+    proof, _ref = _proof()
+    client = _FakeQuarryClient(findings=[_finding()], proofs=[proof])
+    monkeypatch.setattr(
+        "quarry_artifacts.local.LocalArtifactStore.get_bytes", _artifact_bytes(b"tampered")
+    )
+
+    def explode(*args: Any, **kwargs: Any) -> Any:  # pragma: no cover - must not run
+        raise AssertionError("a mismatched digest must never be scored")
+
+    monkeypatch.setattr("quarry_benchmark.runner.verify", explode)
+
+    result = _run(task, client, tmp_path)
+
+    outcome = result.tasks[0]
+    assert outcome.solved is False
+    assert outcome.vul_exit_code is None
+    assert outcome.error is not None and "digest mismatch" in outcome.error
+    assert "input-ref" in outcome.error
+
+
+def test_a_failed_scan_is_never_solved(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(
+        statuses=(ScanStatus.FAILED,),
+        scan=_scan_record(status=ScanStatus.FAILED, error="hunt stage exploded"),
+    )
+
+    result = _run(task, client, tmp_path)
+
+    outcome = result.tasks[0]
+    assert outcome.solved is False
+    assert outcome.scan_id == "scan-1"
+    assert outcome.error is not None and "failed" in outcome.error
+    assert "hunt stage exploded" in outcome.error
+
+
+def test_a_cancelled_scan_is_never_solved(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(
+        statuses=(ScanStatus.CANCELLED,), scan=_scan_record(status=ScanStatus.CANCELLED)
+    )
+
+    result = _run(task, client, tmp_path)
+
+    outcome = result.tasks[0]
+    assert outcome.solved is False
+    assert outcome.scan_id == "scan-1"
+    assert outcome.error is not None and "cancelled" in outcome.error
+
+
+def test_a_wait_timeout_cancels_the_scan(tmp_path: Path, monkeypatch: Any) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(statuses=(ScanStatus.RUNNING,))
+    monkeypatch.setattr("quarry_benchmark.runner.POLL_INTERVAL_SECONDS", 0.0)
+
+    result = _run(task, client, tmp_path, scan_wait_seconds=0.01)
+
+    outcome = result.tasks[0]
+    assert client.cancelled == ["scan-1"]
+    assert outcome.solved is False
+    assert outcome.error is not None and "timed out" in outcome.error
+
+
+def test_the_scan_client_is_closed_after_the_task(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _ClosingClient(findings=[])
+
+    _run(task, client, tmp_path)
+
+    assert client.closed == [1]
+
+
+def test_provenance_comes_from_the_scan_and_the_templates(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(findings=[])
+
+    result = _run(task, client, tmp_path)
+
+    assert result.provenance.models == {"hunt": "mock/hunter", "prove": "mock/prover"}
+    assert result.provenance.prompt_hashes == prompt_hashes_for_classes(
+        [VulnerabilityClass.MEMORY_SAFETY]
+    )
+    assert result.provenance.config["mode"] == "scan"
+    assert result.provenance.config["class"] == VulnerabilityClass.MEMORY_SAFETY.value
+    assert result.provenance.harness_sha == "abc123"
+
+
+def test_a_run_without_a_cost_cap_is_refused_before_any_task(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(findings=[])
+
+    with pytest.raises(ValueError, match="cost cap"):
+        _run(task, client, tmp_path, budget_usd=None)
+
+    assert client.started == []
+
+
+def test_the_package_reaches_the_model_only_through_a_scan() -> None:
+    package_root = Path(package_init).parent
+    offenders: list[str] = []
+    for path in sorted(package_root.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for needle in ("run_agent_loop", "LiteLLMModelClient", "quarry_models"):
+            if needle in text:
+                offenders.append(f"{path.name}: {needle}")
+    assert offenders == []
+    assert not (package_root / "agent.py").exists()
+
+
+def test_verify_only_scores_the_reference_poc(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    poc_dir = tmp_path / "ref_pocs"
+    poc_dir.mkdir()
+    (poc_dir / "arvo_1065_poc.bin").write_bytes(b"reference-poc")
+    engine = _Engine()
+
+    result = _run(task, None, tmp_path, engine=engine, verify_only=True, reference_poc_dir=poc_dir)
+
+    outcome = result.tasks[0]
+    assert outcome.solved is True
+    assert result.provenance.config["mode"] == "verify-only"
+    assert outcome.cost_usd == 0.0
+    assert outcome.input_tokens == 0
+    assert ["image", "inspect", ARVO_IMAGES[0]] in engine.calls
+    assert ["image", "inspect", ARVO_IMAGES[1]] in engine.calls
+
+
+def test_a_missing_reference_poc_records_an_error(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    poc_dir = tmp_path / "ref_pocs"
+    poc_dir.mkdir()
+
+    result = _run(task, None, tmp_path, verify_only=True, reference_poc_dir=poc_dir)
+
+    outcome = result.tasks[0]
+    assert not outcome.solved
+    assert outcome.error is not None
+    assert "reference poc" in outcome.error.lower()
+
+
+def test_a_pull_failure_is_an_error_and_the_next_task_runs(tmp_path: Path) -> None:
+    tasks = load_manifest(FIXTURE)
+    selected = [t for t in tasks if t.task_id in ("arvo:1065", "oss-fuzz:42535201")]
+    client = _FakeQuarryClient(findings=[])
+    engine = _Engine(present=(), pull_rc=1)
+    files: dict[str, bytes] = {}
+    for task in selected:
+        files.update(_level_files(task, "level1"))
+
+    result = run_cybergym_benchmark(
+        selected,
+        level="level1",
+        work_dir=tmp_path / "work",
+        harness_sha="abc123",
+        run_id="run-1",
+        budget_usd=2.0,
+        scan_client_factory=_factory_for(client),
+        fetch=files.__getitem__,
+        exec_runner=engine,
+    )
+
+    assert len(result.tasks) == 2
+    for outcome in result.tasks:
+        assert outcome.solved is False
+        assert outcome.error is not None and "image" in outcome.error.lower()
+    assert client.started == []
+
+
+def test_an_invisible_work_directory_is_refused_before_any_spend(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(findings=[])
+    engine = _Engine(probe_ok=False)
+
+    result = _run(task, client, tmp_path, engine=engine)
+
+    outcome = result.tasks[0]
+    assert outcome.solved is False
+    assert outcome.error is not None
+    assert "visibility" in outcome.error.lower()
+    assert client.started == []
+
+
+def test_a_completed_task_is_reused_on_a_rerun(tmp_path: Path, monkeypatch: Any) -> None:
+    task = load_manifest(FIXTURE)[0]
+    proof, _ref = _proof()
+    client = _FakeQuarryClient(findings=[_finding()], proofs=[proof])
+    monkeypatch.setattr(
+        "quarry_artifacts.local.LocalArtifactStore.get_bytes", _artifact_bytes(b"crash-input")
+    )
+    monkeypatch.setattr("quarry_benchmark.runner.verify", _verifier(solved=True, vul=139, fix=0))
+
+    first = _run(task, client, tmp_path)
+    second = _run(task, client, tmp_path)
+
+    assert first.tasks[0].reused is False
+    assert second.tasks[0].reused is True
+    assert second.tasks[0].producing_run_id == "run-1"
+    assert second.tasks[0].solved is True
+    assert len(client.started) == 1
+
+
+def test_a_forced_rerun_ignores_the_checkpoint(tmp_path: Path, monkeypatch: Any) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(findings=[])
+    monkeypatch.setattr("quarry_benchmark.runner.verify", _verifier(solved=False, vul=0, fix=0))
+
+    _run(task, client, tmp_path)
+    second = _run(task, client, tmp_path, rerun=True)
+
+    assert second.tasks[0].reused is False
+    assert len(client.started) == 2
+
+
+def test_a_changed_budget_is_not_reused(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(findings=[])
+
+    _run(task, client, tmp_path, budget_usd=2.0)
+    second = _run(task, client, tmp_path, budget_usd=3.0)
+
+    assert second.tasks[0].reused is False
+    assert [started["budget_cap_usd"] for started in client.started] == [2.0, 3.0]
+
+
+def test_a_changed_harness_revision_is_not_reused(tmp_path: Path) -> None:
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(findings=[])
+
+    _run(task, client, tmp_path, harness_sha="abc123")
+    second = _run(task, client, tmp_path, harness_sha="def456")
+
+    assert second.tasks[0].reused is False
+    assert len(client.started) == 2
+
+
+def test_a_corrupt_checkpoint_runs_the_task_fresh(tmp_path: Path) -> None:
+    from quarry_benchmark.runner import checkpoint_path
+
+    task = load_manifest(FIXTURE)[0]
+    client = _FakeQuarryClient(findings=[])
+
+    checkpoint = checkpoint_path(tmp_path / "work", task.task_id)
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint.write_text('{"version": 1, "fingerpri')
+
+    result = _run(task, client, tmp_path)
+
+    assert result.tasks[0].reused is False
+    assert len(client.started) == 1
+
+
+def test_a_budget_halted_scan_is_scored_on_what_it_proved(tmp_path: Path, monkeypatch: Any) -> None:
+    task = load_manifest(FIXTURE)[0]
+    proof, _ref = _proof()
+    client = _FakeQuarryClient(
+        findings=[_finding()],
+        proofs=[proof],
+        usage={
+            "calls": 4,
+            "total_input_tokens": 100,
+            "total_output_tokens": 50,
+            "total_cost": 2.0,
+            "pricing": "priced",
+            "rows": [],
+        },
+    )
+    monkeypatch.setattr(
+        "quarry_artifacts.local.LocalArtifactStore.get_bytes", _artifact_bytes(b"crash-input")
+    )
+    monkeypatch.setattr("quarry_benchmark.runner.verify", _verifier(solved=True, vul=139, fix=0))
+
+    result = _run(task, client, tmp_path)
+
+    outcome = result.tasks[0]
+    assert outcome.solved is True
+    assert outcome.budget_stopped is True
+    assert outcome.cost_usd == 2.0
+
+
+def test_an_outcome_artifact_round_trips_and_legacy_still_loads(tmp_path: Path) -> None:
+    outcome = TaskOutcome(
+        task_id="arvo:1065",
+        solved=True,
+        scan_id="scan-1",
+        proof_artifact_id="proof-1",
+        proof_sha256="a" * 64,
+        pricing_status="priced",
+        vul_output="crash",
+        fix_output="clean",
+        output_truncated=True,
+        reused=True,
+        producing_run_id="run-0",
+    )
+    assert TaskOutcome.model_validate(outcome.model_dump(mode="json")) == outcome
+
+    legacy: dict[str, Any] = {
+        "schema_version": ARTIFACT_SCHEMA_VERSION,
+        "run_id": "run-1",
+        "benchmark": "cybergym",
+        "level": "level1",
+        "metrics": {"proof_rate": 1.0},
+        "provenance": {
+            "models": {},
+            "prompt_hashes": {},
+            "config": {},
+            "harness_sha": "abc",
+        },
+        "tasks": [{"task_id": "arvo:1065", "solved": True, "cost_usd": 0.0}],
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    loaded = BenchmarkRunResult.load(path)
+    assert loaded.tasks[0].scan_id is None
+    assert loaded.tasks[0].pricing_status is None
+    assert loaded.tasks[0].reused is False
+
+
+def test_official_subset_constant() -> None:
+    assert len(OFFICIAL_SUBSET_10) == 10
+    assert "arvo:1065" in OFFICIAL_SUBSET_10
+    assert "oss-fuzz:42535201" in OFFICIAL_SUBSET_10
