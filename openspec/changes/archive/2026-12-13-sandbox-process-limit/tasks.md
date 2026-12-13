@@ -82,7 +82,7 @@
 
 ## 4. Landing
 
-- [ ] 4.1 Run the full gate battery on the assembled tree. Proof: gate output.
-- [ ] 4.2 Close through the CLI: `validate sandbox-process-limit --strict`, then
+- [x] 4.1 Run the full gate battery on the assembled tree. Proof: gate output.
+- [x] 4.2 Close through the CLI: `validate sandbox-process-limit --strict`, then
   `archive sandbox-process-limit --yes`; the store gate prints `openspec: OK` after.
   Proof: the archive line and the gate output.
