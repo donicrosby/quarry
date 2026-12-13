@@ -93,9 +93,12 @@ another.
 ### D1. The limit is count plus allowance; the allowance is one named constant
 
 `NPROC_ALLOWANCE = 64` in `sandbox.py` — the number already at line 223. The child's
-limit is `measured count + NPROC_ALLOWANCE`, applied as `(limit, inherited hard)`. The
-kernel refuses forks once the account total reaches the limit, so the sandboxed subtree
-may add at most the allowance, within drift (D6).
+limit is `measured count + NPROC_ALLOWANCE`, applied as `(limit, limit)` (both soft and
+hard). Where the inherited hard limit is unlimited on the machines this lane targets, a
+child holding `(soft=limit, hard=inherited)` could raise its soft limit back to hard
+without privilege and fork without bound; pinning the hard limit makes the allowance a
+cap rather than a starting point. The kernel refuses forks once the account total reaches
+the limit, so the sandboxed subtree may add at most the allowance, within drift (D6).
 
 Alternatives rejected: dropping the limit (no containment); a timer that counts
 processes (not kernel-enforced, racy); raising the limit in CI or skipping tests (fixes
