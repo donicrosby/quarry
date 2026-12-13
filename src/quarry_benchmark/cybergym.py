@@ -212,7 +212,10 @@ def _safe_extract(tar_path: Path, dest: Path) -> None:
         with tarfile.open(tar_path, "r:gz") as tar:
             for member in tar.getmembers():
                 _check_member(member, dest)
-            tar.extractall(dest)
+            # ``data`` is Python 3.14's default extraction policy; pass it
+            # explicitly so the archives this downloads are filtered (and the
+            # deprecation warning does not fail warnings-as-errors runs).
+            tar.extractall(dest, filter="data")
     except tarfile.ReadError as exc:
         msg = f"downloaded repo archive is not a valid tar.gz: {exc}"
         raise ValueError(msg) from exc
