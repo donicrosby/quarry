@@ -24,8 +24,34 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel
 
+from quarry_models.redaction import scrub
+
 # The four event kinds a per-agent log records, in the order the loop emits them.
 AgentLogEventType = Literal["tool_call", "tool_result", "model_call", "stop"]
+
+# Per-record cap on a ``model_call`` line's ``reasoning_text`` and the marker
+# appended after the cut. The text is scrubbed first, then truncated, so the
+# bound applies to what is stored; an over-cap record is cut, never dropped.
+REASONING_TEXT_CAP = 8000
+TRUNCATION_MARKER = "…[truncated]"
+
+
+def capture_reasoning_text(text: str | None) -> str | None:
+    """Scrub provider reasoning text and bound it to the per-record cap.
+
+    A provider that returns no reasoning (``None`` or empty text) yields
+    ``None``, so the serialised line omits the field entirely. Otherwise the
+    text passes the single ``scrub()`` chokepoint and is cut to
+    ``REASONING_TEXT_CAP`` characters with ``TRUNCATION_MARKER`` appended.
+    """
+    if text is None:
+        return None
+    scrubbed = scrub(text).text
+    if not scrubbed:
+        return None
+    if len(scrubbed) <= REASONING_TEXT_CAP:
+        return scrubbed
+    return scrubbed[:REASONING_TEXT_CAP] + TRUNCATION_MARKER
 
 
 class AgentLogEvent(BaseModel):
@@ -52,8 +78,14 @@ class AgentLogEvent(BaseModel):
     inputs: dict[str, Any] | None = None
     # ``tool_result``: the scrubbed output the model received.
     output: str | None = None
+    # ``tool_call`` / ``tool_result``: the id pairing a dispatched call with its
+    # result, and the result's outcome. Optional so old-format lines parse.
+    tool_call_id: str | None = None
+    ok: bool | None = None
     # ``model_call``: cross-reference to the recorded ``ModelInvocation.id``.
     model_invocation_id: str | None = None
+    # ``model_call``: the provider's scrubbed, capped reasoning text.
+    reasoning_text: str | None = None
     # ``stop``: the loop's terminal state.
     stop_reason: str | None = None
     iterations_used: int | None = None

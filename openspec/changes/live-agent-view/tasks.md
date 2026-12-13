@@ -12,9 +12,9 @@
 
 ## 3. Build: capture
 
-- [ ] 3.1 Red first: a loop test whose mock client returns reasoning finds the `reasoning_text` record — it fails before this build — proof: the recorded failing run
-- [ ] 3.2 `ModelResponse` gains the optional reasoning text; the LiteLLM client fills it from the response's reasoning channel (nothing else in that file changes); `MockModelClient` can return one — proof: unit tests (a returned reasoning fills the field; none leaves it absent)
-- [ ] 3.3 The loop writes the reasoning on the `model_call` record scrubbed and cut to the cap with the truncation marker, stamps the same `tool_call_id` on each call and its result and the `ok` flag on the result, and omits absent fields so old-format lines still parse — proof: `tests/unit/test_agent_log.py` extended (secret-looking reasoning scrubbed, over-cap stored as `text[:cap] + marker`, no reasoning byte-identical, shared id, outcome flag, old-format parse)
+- [x] 3.1 Red first: a loop test whose mock client returns reasoning finds the `reasoning_text` record — it fails before this build — proof: the recorded failing run
+- [x] 3.2 `ModelResponse` gains the optional reasoning text; the LiteLLM client fills it from the response's reasoning channel (nothing else in that file changes); `MockModelClient` can return one — proof: unit tests (a returned reasoning fills the field; none leaves it absent)
+- [x] 3.3 The loop writes the reasoning on the `model_call` record scrubbed and cut to the cap with the truncation marker, stamps the same `tool_call_id` on each call and its result and the `ok` flag on the result, and omits absent fields so old-format lines still parse — proof: `tests/unit/test_agent_log.py` extended (secret-looking reasoning scrubbed, over-cap stored as `text[:cap] + marker`, no reasoning byte-identical, shared id, outcome flag, old-format parse)
 - [ ] 3.4 Whole suites green on the branch: all of `tests/unit` and `tests/golden`, then all of `tests/integration` serially — proof: the recorded counts
 
 ## 4. Build: feed

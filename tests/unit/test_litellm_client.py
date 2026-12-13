@@ -29,14 +29,35 @@ def _request() -> ModelRequest:
 
 
 def _fake_completion(
-    content: str, usage: dict[str, Any], hidden_params: dict[str, Any] | None = None
+    content: str,
+    usage: dict[str, Any],
+    hidden_params: dict[str, Any] | None = None,
+    reasoning: str | None = None,
 ) -> SimpleNamespace:
-    message = SimpleNamespace(content=content)
+    message = SimpleNamespace(content=content, reasoning_content=reasoning)
     choice = SimpleNamespace(message=message, finish_reason="stop")
     ns = SimpleNamespace(choices=[choice], usage=usage)
     if hidden_params is not None:
         ns._hidden_params = hidden_params
     return ns
+
+
+def test_parses_provider_reasoning_channel() -> None:
+    """The response's ``reasoning_content`` channel fills ``ModelResponse.reasoning_text``."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    completion = _fake_completion(content, {}, reasoning="Let me weigh the sinks")
+    with patch("litellm.completion", return_value=completion):
+        response = LiteLLMModelClient().complete_structured(_request(), HuntOutput)
+
+    assert response.reasoning_text == "Let me weigh the sinks"
+
+
+def test_absent_reasoning_channel_leaves_field_absent() -> None:
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    with patch("litellm.completion", return_value=_fake_completion(content, {})):
+        response = LiteLLMModelClient().complete_structured(_request(), HuntOutput)
+
+    assert response.reasoning_text is None
 
 
 def test_completes_structured_and_parses() -> None:
