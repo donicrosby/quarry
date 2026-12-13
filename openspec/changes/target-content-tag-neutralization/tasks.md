@@ -30,7 +30,7 @@
 
 ## 4. Integration verification
 
-- [ ] 4.1 Run the full gate suite on the whole `tests/unit`, `tests/golden` and `tests/integration` suites, not only the touched files. Verify: `ruff check`, `ruff format --check`, `pyright`, and the full pytest suites pass.
+- [x] 4.1 Run the full gate suite on the whole `tests/unit`, `tests/golden` and `tests/integration` suites, not only the touched files. Verify: `ruff check`, `ruff format --check`, `pyright`, and the full pytest suites pass. — reconciled: `tests/unit` + `tests/golden` 3217 passed, 8 skipped, 0 failed (17m24s); `tests/integration` 330 passed, 26 skipped, 8 failed by `sh: 1: Cannot fork` (exit 2), the same eight names and reason as two recorded `main` baselines and a fresh run of `main`'s tree on this machine; `ruff check`, `ruff format --check`, `pyright`, `pre-commit run --all-files` and `bash scripts/openspec-validate.sh` (`openspec: OK`) all clean
 
 ## Workflow follow-up
 
