@@ -7,8 +7,8 @@ Design:
 - Each iteration calls ``client.complete_structured`` with the current message history.
 - If the model response contains ``tool_calls`` (a non-empty list of
   ``ToolCallRequest``), the loop executes each call via the ``ToolRunner``,
-  scrubs and wraps the output in ``<target_content>`` tags, and appends it
-  as a user message before the next iteration.
+  scrubs and neutralizes the output before wrapping it in ``<target_content>``
+  tags, and appends it as a user message before the next iteration.
 - If ``tool_calls`` is empty (or absent), the loop treats the response as the
   final answer and returns ``stop_reason="final_answer"``.
 - Hard caps: ``max_iterations`` (returns ``stop_reason="max_iterations"``) and
@@ -59,7 +59,7 @@ from quarry_models.agent_log import (
     last_model_invocation_id,
 )
 from quarry_models.guards import check_schema_mismatch, check_vague_reasoning
-from quarry_models.redaction import scrub
+from quarry_models.redaction import neutralize_target_content_tags, scrub
 from quarry_models.types import (
     CHARS_PER_TOKEN,
     BudgetSpec,
@@ -152,8 +152,9 @@ class ToolCallRequest(BaseModel):
 
 
 def _wrap_tool_result(tool_name: str, scrubbed_output: str) -> str:
-    """Wrap an already-scrubbed tool result in <target_content> tags."""
-    return f"Tool '{tool_name}' result:\n<target_content>\n{scrubbed_output}\n</target_content>"
+    """Neutralize and wrap an already-scrubbed tool result."""
+    safe_output = neutralize_target_content_tags(scrubbed_output)
+    return f"Tool '{tool_name}' result:\n<target_content>\n{safe_output}\n</target_content>"
 
 
 def _estimate_tokens(messages: list[ModelMessage]) -> int:
@@ -972,7 +973,7 @@ def run_agent_loop(
                 continue
 
             # Redact secrets before the model ever sees the output. scrub() is the
-            # single chokepoint (redaction MUST stay), so a target file that
+            # secret-redaction chokepoint (redaction MUST stay), so a target file that
             # legitimately contains a secret — which a code-analysis agent must be
             # able to read — reaches the model only as [REDACTED_SECRET_N], never
             # raw. We deliberately do NOT halt the loop here: halting would make

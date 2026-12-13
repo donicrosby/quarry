@@ -5,7 +5,7 @@ This activity is the sandbox counterpart to http_request_activity.  It:
   2. Resolves credentials worker-side (ADR-018); registers secrets in the Scrubber.
   3. Materializes ProveCorpus and input_files into the sandbox working dir.
   4. Runs the command via the configured SandboxBackend.
-  5. Caps stdout/stderr, scrubs them (Scrubber.scrub()), wraps in <target_content>.
+  5. Caps stdout/stderr, scrubs and tag-neutralizes them, then wraps in <target_content>.
   6. Stores stdout/stderr as TOOL_STDOUT/TOOL_STDERR artifacts.
   7. Returns a SandboxExecCapture.
 
@@ -55,7 +55,7 @@ from quarry_activities.sandbox import (
 )
 from quarry_artifacts.quarantine import put_quarantined_artifact
 from quarry_artifacts.store import build_artifact_store
-from quarry_models.redaction import Scrubber
+from quarry_models.redaction import Scrubber, neutralize_target_content_tags
 
 # Maximum bytes for stdout/stderr before truncation (mirrors http_utils).
 MAX_OUTPUT_BYTES = 10 * 1024  # 10 KB
@@ -93,14 +93,15 @@ CanaryStop = Callable[[], list[CanaryCallback]]
 
 
 def scrub_and_wrap_output(text: str, *, scrubber: Scrubber | None = None) -> str:
-    """Scrub *text* and wrap in ``<target_content>`` tags.
+    """Scrub, neutralize and wrap *text* in ``<target_content>`` tags.
 
     Sandbox stdout/stderr is attacker-controlled content.  Mandatory scrub +
     wrap before re-entering any model prompt — no fallback.
     """
     s = scrubber or Scrubber()
     result = s.scrub(text)
-    return f"<target_content>{result.text}</target_content>"
+    safe_text = neutralize_target_content_tags(result.text)
+    return f"<target_content>{safe_text}</target_content>"
 
 
 def build_scrubber_with_creds(resolved_env: dict[str, str]) -> Scrubber:
@@ -713,8 +714,12 @@ def sandbox_exec_activity(inp: SandboxExecActivityInput) -> SandboxExecCapture:
         RedactionStatus.REDACTED if scrubber_hits > 0 else RedactionStatus.NOT_REQUIRED
     )
 
-    wrapped_stdout = f"<target_content>{stdout_scrub.text}</target_content>"
-    wrapped_stderr = f"<target_content>{stderr_scrub.text}</target_content>"
+    wrapped_stdout = (
+        f"<target_content>{neutralize_target_content_tags(stdout_scrub.text)}</target_content>"
+    )
+    wrapped_stderr = (
+        f"<target_content>{neutralize_target_content_tags(stderr_scrub.text)}</target_content>"
+    )
 
     stdout_outcome = put_quarantined_artifact(
         store,

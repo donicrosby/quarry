@@ -61,6 +61,39 @@ def test_clean_text_has_no_hits() -> None:
     assert "REDACTED" not in result.text
 
 
+def test_target_content_tag_spellings_are_made_inert_case_insensitively() -> None:
+    assert redaction.neutralize_target_content_tags("<target_content></target_content>") == (
+        "<\\target_content><\\/target_content>"
+    )
+    assert redaction.neutralize_target_content_tags("</TARGET_CONTENT><TARGET_CONTENT>") == (
+        "<\\/target_content><\\target_content>"
+    )
+
+
+def test_target_content_near_miss_spellings_pass_through() -> None:
+    near_misses = (
+        "</target_content >",
+        "</ target_content>",
+        "</Target-Content>",
+        "</targetcontent>",
+    )
+    for spelling in near_misses:
+        assert redaction.neutralize_target_content_tags(spelling) == spelling
+
+
+def test_target_content_neutralization_is_idempotent() -> None:
+    text = "<target_content>quoted</target_content>"
+    once = redaction.neutralize_target_content_tags(text)
+
+    assert redaction.neutralize_target_content_tags(once) == once
+
+
+def test_target_content_neutralization_preserves_tag_free_bytes() -> None:
+    text = "ordinary evidence\nwith no marker bytes\x00"
+
+    assert redaction.neutralize_target_content_tags(text) == text
+
+
 # ---------------------------------------------------------------------------
 # Stateful Scrubber with per-instance denylist (Phase 1 / ADR-018)
 # ---------------------------------------------------------------------------

@@ -110,9 +110,9 @@ class SandboxLimitError(Exception):
 class SandboxResult(BaseModel):
     """Raw result from a SandboxBackend.run() call — pre-scrub, pre-artifact-store.
 
-    The sandbox_exec_activity is responsible for capping, scrubbing, wrapping in
-    <target_content>, and storing as TOOL_STDOUT/TOOL_STDERR artifacts before this
-    result ever touches a prompt.
+    The sandbox_exec_activity is responsible for capping, scrubbing,
+    tag-neutralizing, wrapping in <target_content>, and storing as
+    TOOL_STDOUT/TOOL_STDERR artifacts before this result ever touches a prompt.
     """
 
     exit_code: int

@@ -3,8 +3,8 @@
 Every prompt that includes target-controlled content separates four blocks:
 system/developer instructions, the Quarry task, untrusted evidence wrapped in
 ``<target_content>`` tags, and the required output schema. Evidence is scrubbed
-through :func:`quarry_models.redaction.scrub` first — this is the one place
-target content enters a prompt.
+through :func:`quarry_models.redaction.scrub` when enabled, and tag spellings
+are neutralized before wrapping.
 
 Scope exclusions are always placed in the instruction envelope (system message),
 never inside ``<target_content>`` — so target-controlled content cannot override
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from quarry.schemas import ScopeExclusion
-from quarry_models.redaction import scrub
+from quarry_models.redaction import neutralize_target_content_tags, scrub
 from quarry_models.types import ModelMessage
 
 EVIDENCE_NOTE = (
@@ -77,6 +77,7 @@ def build_prompt(
         result = scrub(evidence)
         evidence_text = result.text
         scrubber_hits = result.hits
+    evidence_text = neutralize_target_content_tags(evidence_text)
 
     exclusion_block = build_exclusion_block(scope_exclusions or [])
     exclusion_section = f"\n\n{exclusion_block}" if exclusion_block else ""

@@ -1,10 +1,12 @@
-"""Secret redaction — the single scrubber chokepoint before model prompts.
+"""Secret redaction and target-tag neutralization before model prompts.
 
 All target-controlled content must pass through ``scrub`` before it can enter a
 model prompt. Secret values are replaced with stable ``[REDACTED_SECRET_N]``
 placeholders: the same secret value maps to the same placeholder within one
 scrub pass, so analysis context is preserved without leaking the value. Hosted
-models must never receive raw secrets.
+models must never receive raw secrets. Before content is wrapped in the
+untrusted-content marker, ``neutralize_target_content_tags`` makes the marker's
+own exact tag pair inert.
 
 ``Scrubber`` is a stateful per-run instance that extends the built-in patterns
 with a per-instance denylist (``register_secret``).  The module-level ``scrub``
@@ -86,6 +88,15 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
 
 # The assignment pattern (last entry) redacts only the captured value group.
 _ASSIGNMENT_PATTERN = _PATTERNS[-1]
+_TARGET_CONTENT_TAG = re.compile(r"<(/?)target_content>", re.IGNORECASE)
+
+
+def neutralize_target_content_tags(text: str) -> str:
+    """Make exact target-content marker tags inert without changing other text."""
+    return _TARGET_CONTENT_TAG.sub(
+        lambda match: f"<\\{match.group(1)}target_content>",
+        text,
+    )
 
 
 def _sub_pem_blocks(text: str, replace: Callable[[str], str]) -> str:
