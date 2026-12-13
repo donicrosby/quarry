@@ -23,6 +23,7 @@ the bound and its setting.
 from __future__ import annotations
 
 import json
+import re
 from contextlib import suppress
 from typing import cast
 
@@ -36,11 +37,27 @@ class OperatorBriefBoundError(ValueError):
     """A brief exceeds a configured bound; the message names the bound."""
 
 
+#: A document may spell the evidence wrapper's own tag; the closing spelling
+#: would otherwise end the untrusted region early. Matched case-insensitively
+#: because a reader does not require the template's exact casing.
+_TARGET_CONTENT_TAG = re.compile(r"<(/?)target_content>", re.IGNORECASE)
+
+
+def _neutralize_target_content_tags(value: str) -> str:
+    """Make document-provided tag spellings inert; every other byte is untouched."""
+    return _TARGET_CONTENT_TAG.sub(lambda match: f"<\\{match.group(1)}target_content>", value)
+
+
 def brief_evidence_chunks(brief: list[BriefDocument] | None, role: str) -> list[str]:
     """Render one evidence chunk per brief document, for a role that receives it.
 
     Returns an empty list for a role outside :data:`BRIEF_RECIPIENT_ROLES`, so
     the delivery rule is one piece of data rather than a per-call-site decision.
+
+    A document's own spelling of the wrapper's tag pair is neutralized here (an
+    inert ``<\\/target_content>`` / ``<\\target_content>``), so a closing tag in
+    the document cannot end the evidence part's untrusted region; document text
+    that carries no tag is byte-identical to what the operator supplied.
 
     The chunks are deliberately unscrubbed here: they are handed to
     ``build_prompt`` as ``evidence_chunks``, which is the chokepoint that runs
@@ -49,7 +66,8 @@ def brief_evidence_chunks(brief: list[BriefDocument] | None, role: str) -> list[
     if role not in BRIEF_RECIPIENT_ROLES:
         return []
     return [
-        f"operator_brief document {index} [{document.name}]:\n{document.text}"
+        f"operator_brief document {index} [{_neutralize_target_content_tags(document.name)}]:\n"
+        f"{_neutralize_target_content_tags(document.text)}"
         for index, document in enumerate(brief or [], start=1)
     ]
 
