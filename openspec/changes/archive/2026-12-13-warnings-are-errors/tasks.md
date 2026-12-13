@@ -129,11 +129,10 @@ Review record: the spec review required changes; the spec was fixed and an indep
   with empty warnings summaries on the exact tip. Proof: the gate output.
 
   Proof: unit and golden 3399 passed / 8 skipped; integration 370 passed / 23 skipped; no warnings summary in either; store, pre-commit, publication scan and identity green. The suites ran on the commit before the one that ticked this box; the source and test trees of the two are identical.
-- [ ] 6.2 The instruction-file row (design.md §Migration Plan) applied under
+- [x] 6.2 The instruction-file row (design.md §Migration Plan) applied under
   the approval flow for instruction files, or named under Deviations. Proof:
-  the commit, or the deviation note.
-
-  Open for now (6.2): the row is named by the build and in the pull request body; it is applied only under the instruction-file approval.
+  the commit, or the deviation note. Proof: the commit that adds the row to the
+  instruction file's testing section, in this branch.
 - [x] 6.3 Close through the CLI: `validate warnings-are-errors --strict`, then
   `archive warnings-are-errors --yes` (clock pinned to UTC); the store gate
   prints `openspec: OK`; the new requirement appears exactly once under
