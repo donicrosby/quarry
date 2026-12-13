@@ -2365,8 +2365,9 @@ class SandboxExecCapture(BaseModel):
     """Captured result of a sandbox execution.  Parallels HttpResponseCapture.
 
     stdout/stderr stored as artifacts (TOOL_STDOUT/TOOL_STDERR), never inline.
-    Both streams pass through Scrubber.scrub() + <target_content> wrap before
-    any prompt re-entry (same policy as HTTP response bodies).
+    Both streams pass through secret scrubbing and target-tag neutralization
+    before the <target_content> wrap and any prompt re-entry (same policy as
+    HTTP response bodies).
 
     ``canary_callbacks`` carries the requests the canary listener observed while
     the command ran (empty when no canary token was set).  ``resolved_target_ips``

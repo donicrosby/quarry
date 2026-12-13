@@ -8,8 +8,9 @@ determinism is preserved (ADR-014).
 Non-idempotent HTTP methods (POST, PUT, DELETE, PATCH) must not be auto-retried
 by Temporal — the workflow dispatches these activities as non-retryable.
 
-The response body is scrubbed and wrapped in ``<target_content>`` tags before
-re-entering any prompt (ADR-017 "Untrusted-evidence handling").
+The response body is scrubbed, tag-neutralized, and wrapped in
+``<target_content>`` tags before re-entering any prompt (ADR-017
+"Untrusted-evidence handling").
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from quarry_artifacts.http_utils import (
     response_artifact_key,
 )
 from quarry_artifacts.store import build_artifact_store
-from quarry_models.redaction import Scrubber
+from quarry_models.redaction import Scrubber, neutralize_target_content_tags
 
 # Body cap — applied before scrubbing so prompts never receive huge payloads.
 MAX_BODY_BYTES = 10 * 1024  # 10KB
@@ -82,16 +83,18 @@ def enforce_allowed_hosts(host: str, allowed_hosts: tuple[str, ...]) -> None:
 
 
 def scrub_and_wrap_body(body: str, scrubber: Scrubber | None = None) -> str:
-    """Scrub *body* and wrap in ``<target_content>`` tags.
+    """Scrub, neutralize and wrap *body* in ``<target_content>`` tags.
 
     HTTP response bodies are attacker-controlled content.  They must be
     scrubbed before re-entering any model prompt.  The ``<target_content>``
-    boundary is mandatory — there is no fallback.
+    boundary is mandatory — there is no fallback. The marker's exact tag pair
+    is made inert before wrapping.
     """
     stripped = re.sub(r"<script[^>]*>.*?</script>", "", body, flags=re.DOTALL)
     s = scrubber or Scrubber()
     result = s.scrub(stripped)
-    return f"<target_content>{result.text}</target_content>"
+    safe_body = neutralize_target_content_tags(result.text)
+    return f"<target_content>{safe_body}</target_content>"
 
 
 def _apply_cookies(headers: dict[str, str], cookies: dict[str, str]) -> dict[str, str]:

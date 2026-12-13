@@ -60,7 +60,7 @@ from quarry_activities.sandbox import (
 )
 from quarry_activities.sandbox_exec import build_sandbox_backend
 from quarry_artifacts.store import ArtifactStore, build_artifact_store
-from quarry_models.redaction import Scrubber
+from quarry_models.redaction import Scrubber, neutralize_target_content_tags
 
 # ---------------------------------------------------------------------------
 # Budgets / defaults
@@ -446,8 +446,12 @@ def _classify_and_dedup(
         stderr_scrub = scrubber.scrub(result.stderr)
         hits = stdout_scrub.hits + stderr_scrub.hits
         redaction_status = RedactionStatus.REDACTED if hits else RedactionStatus.NOT_REQUIRED
-        wrapped_stdout = f"<target_content>{stdout_scrub.text}</target_content>"
-        wrapped_stderr = f"<target_content>{stderr_scrub.text}</target_content>"
+        wrapped_stdout = (
+            f"<target_content>{neutralize_target_content_tags(stdout_scrub.text)}</target_content>"
+        )
+        wrapped_stderr = (
+            f"<target_content>{neutralize_target_content_tags(stderr_scrub.text)}</target_content>"
+        )
         stderr_ref = store.put_bytes(
             f"{spec.scan_id}/fuzz/{crash_hash}/stderr",
             wrapped_stderr.encode("utf-8"),

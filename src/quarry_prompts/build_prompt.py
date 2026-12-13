@@ -1,8 +1,8 @@
 """build_prompt — the sole chokepoint for assembling model message lists.
 
 See ADR-019: evidence strings are passed as data (never compiled as Jinja
-templates), scrubbed via scrub() before render, and wrapped in <target_content>
-fences by the evidence.j2 envelope macro — the only place that fence appears.
+templates), scrubbed and tag-neutralized before render, and wrapped in
+<target_content> fences by prompt templates.
 """
 
 from __future__ import annotations
@@ -10,9 +10,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Any
+from typing import Any, cast
 
-from quarry_models.redaction import scrub
+from pydantic import BaseModel
+
+from quarry_models.redaction import neutralize_target_content_tags, scrub
 from quarry_models.types import ModelMessage
 from quarry_prompts.registry import LoadedTemplate, PromptRegistry, PromptTemplateRef
 
@@ -59,6 +61,28 @@ class RenderedPrompt:
 
 def _hash(text: str) -> str:
     return sha256(text.encode("utf-8")).hexdigest()
+
+
+def _neutralize_target_strings(value: Any) -> Any:
+    """Neutralize strings recursively while preserving container/model types."""
+    if isinstance(value, str):
+        return neutralize_target_content_tags(value)
+    if isinstance(value, list):
+        items = cast(list[Any], value)
+        return [_neutralize_target_strings(item) for item in items]
+    if isinstance(value, tuple):
+        items = cast(tuple[Any, ...], value)
+        return tuple(_neutralize_target_strings(item) for item in items)
+    if isinstance(value, dict):
+        mapping = cast(dict[str, Any], value)
+        return {key: _neutralize_target_strings(item) for key, item in mapping.items()}
+    if isinstance(value, BaseModel):
+        updates: dict[str, Any] = {
+            name: _neutralize_target_strings(getattr(value, name))
+            for name in type(value).model_fields
+        }
+        return value.model_copy(update=updates)
+    return value
 
 
 def _split_by_sentinels(rendered: str) -> dict[str, str]:
@@ -132,10 +156,9 @@ def build_prompt(
 ) -> RenderedPrompt:
     """Render a prompt template and return a RenderedPrompt.
 
-    Evidence strings in ``variables["evidence_chunks"]`` (if present) are
-    passed through ``scrub()`` before render.  They are Jinja context values
-    (plain strings), **not** compiled as Jinja templates.  This prevents SSTI
-    regardless of their content.
+    Evidence chunks and named target-derived template variables are scrubbed
+    where applicable and tag-neutralized before render. They are Jinja context
+    values (plain strings), **not** compiled as Jinja templates.
 
     The returned ``RenderedPrompt.messages`` is the canonical list passed to
     ``run_agent_loop``.  The system message is prefixed with a YAML provenance
@@ -144,7 +167,7 @@ def build_prompt(
     """
     template: LoadedTemplate = registry.load(role, name, version)
 
-    # Scrub evidence chunks before they enter the render context.
+    # Scrub and neutralize evidence chunks before they enter the render context.
     raw_chunks: list[str] = list(variables.get("evidence_chunks", []))
     scrubbed_chunks: list[str] = []
     evidence_hashes: list[str] = []
@@ -152,11 +175,24 @@ def build_prompt(
 
     for chunk in raw_chunks:
         result = scrub(chunk)
-        scrubbed_chunks.append(result.text)
-        evidence_hashes.append(_hash(result.text))
+        safe_chunk = neutralize_target_content_tags(result.text)
+        scrubbed_chunks.append(safe_chunk)
+        evidence_hashes.append(_hash(safe_chunk))
         total_scrubber_hits += result.hits
 
     render_vars = {**variables, "evidence_chunks": scrubbed_chunks}
+    for name in (
+        "scope",
+        "entry_points",
+        "assignment_name",
+        "root_paths",
+        "subsystem_names",
+        "affected_component",
+        "affected_code_snippet",
+        "entry_points_json",
+    ):
+        if name in render_vars:
+            render_vars[name] = _neutralize_target_strings(render_vars[name])
     rendered = template.render(render_vars)
 
     parts = _split_by_sentinels(rendered)
