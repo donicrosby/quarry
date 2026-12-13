@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from quarry.schemas import BriefDocument, VulnerabilityClass
+from quarry.schemas import BriefDocument, ImageTargetSpec, VulnerabilityClass
 
 
 def _empty_server_vuln_classes() -> list[VulnerabilityClass]:
@@ -28,6 +28,10 @@ class StartScanRequest(BaseModel):
     # persisted with the scan, rendered as scrubbed target content, recorded in
     # the report and manifest. Scan input, not a plugin.
     operator_brief: list[BriefDocument] = Field(default_factory=_empty_brief_documents)
+    # Prebuilt-image live target (image-target capability): a reference, the
+    # fixed run command with one {input} placeholder, and optional limits that
+    # resolve from scan defaults. None = no image target.
+    image_target: ImageTargetSpec | None = None
     # Live dynamic validation flags (ADR-017). CLI gates are authoritative;
     # target_url presence alone must NOT enable live validation.
     dynamic_validation_enabled: bool = False

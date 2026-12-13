@@ -66,6 +66,12 @@ class QuarrySettings(BaseSettings):
     # runaway Chromium is OOM-killed rather than starving the host.
     # env: QUARRY_SANDBOX_MEMORY
     sandbox_memory: str = ""
+    # Image-target run staging root (image-target capability). Run inputs must
+    # be staged where the container daemon can read them; empty means the scan's
+    # own output directory (``<output_dir>/image-target-runs``). Set this to an
+    # absolute daemon-visible path when the daemon does not see the output dir.
+    # env: QUARRY_IMAGE_TARGET_STAGING_ROOT
+    image_target_staging_root: str = ""
 
     # SSRF/XXE canary sidecar (Tier 2).  The canary listener must be published on
     # a single pinned host interface the target can reach — never a wildcard.

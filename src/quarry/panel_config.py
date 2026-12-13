@@ -268,6 +268,16 @@ class ScanDefaultsConfig(BaseModel):
     # naming it. The refusal mechanism is fixed; only these numbers are open.
     operator_brief_max_documents: int | None = Field(default=None, ge=1)
     operator_brief_max_document_chars: int | None = Field(default=None, ge=1)
+    # Image-target run defaults (image-target change). A submission may omit these
+    # bounds; they resolve here before validation, so every run is bounded. The
+    # time limit is additionally constrained to the enforced 1-60 s range.
+    image_target_time_limit_seconds: int = Field(default=10, ge=1, le=60)
+    image_target_memory_limit: str = "2g"
+    image_target_output_limit_bytes: int = Field(default=10 * 1024, ge=1)
+    # Runs-per-finding cap of the crash-input proof loop (crash-input-proof
+    # change). Every dispatched run consumes one; no run starts once the cap is
+    # reached.
+    crash_input_max_runs: int = Field(default=20, ge=1)
 
 
 class RetryConfig(BaseModel):

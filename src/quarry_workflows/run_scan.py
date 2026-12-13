@@ -23,6 +23,7 @@ from temporalio.exceptions import is_cancelled_exception
 # load" determinism warning.
 from quarry.egress import build_egress_policy, build_prove_sandbox_policy
 from quarry.fingerprints import compute_fingerprint as _compute_fingerprint
+from quarry.image_target import image_target_spec_from_resolved
 from quarry.panel_config import ModelTier as _ModelTier
 from quarry.panel_config import RoleConfig as _RoleConfig
 from quarry.schemas import (
@@ -54,6 +55,7 @@ from quarry.schemas import (
     RedactionStatus,
     Report,
     RepositorySnapshot,
+    ResolvedImageTargetSpec,
     SandboxExecCapture,
     Scan,
     ScanManifest,
@@ -505,6 +507,17 @@ class RunScanInput(BaseModel):
     # quarry.toml [scan_defaults].plugins_active at the API layer. Empty by
     # default — context injectors are disabled unless explicitly named.
     plugins_active: list[str] = Field(default_factory=_empty_run_plugins_active)
+    # Prebuilt-image live target (image-target capability), already resolved to
+    # a complete, in-range specification by the submission layer. None = no
+    # image target; every image-target stage is skipped and behavior is
+    # unchanged.
+    image_target: ResolvedImageTargetSpec | None = None
+    # Root a run input is staged under, where the container daemon can read it.
+    # Empty = ``<output_dir>/image-target-runs`` (resolved in the workflow).
+    image_staging_root: str = ""
+    # Runs-per-finding cap for the crash-input proof loop (crash-input-proof
+    # capability), resolved from quarry.toml [scan_defaults].
+    crash_input_max_runs: int = 20
 
 
 class RunScanResult(BaseModel):
@@ -687,6 +700,11 @@ class RunScanWorkflow:
                 budget_cap_usd=scan_input.budget_cap_usd,
                 panel_snapshot=panel_entries,
                 operator_brief=list(scan_input.operator_brief),
+                image_target=(
+                    image_target_spec_from_resolved(scan_input.image_target)
+                    if scan_input.image_target is not None
+                    else None
+                ),
                 metadata={
                     "repo_path": repo_path,
                     "target_url": scan_input.target_url,
