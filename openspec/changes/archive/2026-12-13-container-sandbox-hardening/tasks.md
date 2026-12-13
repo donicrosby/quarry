@@ -42,3 +42,4 @@ walls are built.
 - [x] 5.2 CI battery: `uv lock --check`, `ruff check .`, `ruff format --check .`, `pyright`, vulture with the allowlist — proof: each green on the build tip.
 - [x] 5.3 Store gate: `validate container-sandbox-hardening --strict` and `bash scripts/openspec-validate.sh` (`openspec: OK`); tick as you land — proof: the output lines, boxes ticked in the landing commits.
 - [ ] 5.4 Landing (orchestrator): archive through the pinned CLI, pull request, CI green, merge — proof: the pull request URL and merge SHA.
+  Left open on purpose: the archive is made by the landing's own commit, and the pull request and the merge SHA this box asks for exist only after this file is frozen. They are recorded in the pull request and the landing report instead.
