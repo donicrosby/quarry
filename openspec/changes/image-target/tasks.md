@@ -19,8 +19,8 @@
 
 ## 3. Verify
 
-- [ ] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run per test file named in section 2, kept with the lane's evidence
-- [ ] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`, the vulture gate with its allowlist, the full pytest suite, and `bash scripts/openspec-validate.sh` — proof: the recorded output of each gate
+- [x] 3.1 Red proof: each new test fails before the change it pins and passes after — proof: the recorded failing run per test file named in section 2, kept with the lane's evidence
+- [x] 3.2 Gate battery green on the branch: `uv lock --check`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`, the vulture gate with its allowlist, the full pytest suite, and `bash scripts/openspec-validate.sh` — proof: the recorded output of each gate
 
 ## 4. Review
 
