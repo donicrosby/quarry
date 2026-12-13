@@ -31,14 +31,14 @@ walls are built.
 
 ## 4. Honest proofs stay green under the walls
 
-- [ ] 4.1 The three live modules pass under the default walls: `test_egress_policy_live.py` and `test_canary_proof_live.py` run where the engine answers; `test_browser_worker_containment_live.py` runs where its image is present and skips otherwise (the skip and its reason recorded) — proof: the module runs and their counts, on the build tip.
+- [x] 4.1 The three live modules pass under the default walls: `test_egress_policy_live.py` and `test_canary_proof_live.py` run where the engine answers; `test_browser_worker_containment_live.py` runs where its image is present and skips otherwise (the skip and its reason recorded) — proof: the module runs and their counts, on the build tip.
 - [x] 4.2 Build-and-run in the temporary directory: `test_binary_built_in_tmp_runs` — a static binary compiled at test setup is staged, the payload copies it to `/tmp`, chmods and executes it; a zipapp is built in `/tmp` and run — proof: both outputs asserted (measured shape: `hello-from-tmp`, `zipapp-ok`).
 - [x] 4.3 Ping without the raw socket: `test_ping_proof_runs_with_empty_caps` — alpine busybox ping and a python datagram ICMP echo under the default walls — proof: the echo reply asserted (measured: exit 0 / reply type 0).
 - [x] 4.4 Work-dir writable under the walls: `test_workdir_writable_under_walls` — on a worker-owned `tmp_path`, the payload creates a file and modifies a staged input — proof: both succeed (measured after the `a+rwX` widening; without it, creation is refused `EACCES`).
 
 ## 5. Gates and landing
 
-- [ ] 5.1 Whole suites on the build tip: `tests/unit` + `tests/golden` (four workers) and `tests/integration` serial — proof: the counts recorded; the eight known `Cannot fork` environment failures named if present, any other failure is the build's.
-- [ ] 5.2 CI battery: `uv lock --check`, `ruff check .`, `ruff format --check .`, `pyright`, vulture with the allowlist — proof: each green on the build tip.
-- [ ] 5.3 Store gate: `validate container-sandbox-hardening --strict` and `bash scripts/openspec-validate.sh` (`openspec: OK`); tick as you land — proof: the output lines, boxes ticked in the landing commits.
+- [x] 5.1 Whole suites on the build tip: `tests/unit` + `tests/golden` (four workers) and `tests/integration` serial — proof: the counts recorded; the eight known `Cannot fork` environment failures named if present, any other failure is the build's.
+- [x] 5.2 CI battery: `uv lock --check`, `ruff check .`, `ruff format --check .`, `pyright`, vulture with the allowlist — proof: each green on the build tip.
+- [x] 5.3 Store gate: `validate container-sandbox-hardening --strict` and `bash scripts/openspec-validate.sh` (`openspec: OK`); tick as you land — proof: the output lines, boxes ticked in the landing commits.
 - [ ] 5.4 Landing (orchestrator): archive through the pinned CLI, pull request, CI green, merge — proof: the pull request URL and merge SHA.
