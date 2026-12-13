@@ -39,7 +39,7 @@
   only `ResourceWarning`, so the generated test passes (exit 0). Proof: both
   runs recorded.
 - [ ] 2.2 Config policy red: the policy assertions `filterwarnings ==
-  ["error"]` and `asyncio_default_fixture_loop_scope` explicitly set fail on
+  ["error"]` and `asyncio_default_fixture_loop_scope == "function"` fail on
   main (`["error::ResourceWarning"]`, unset). Proof: pytest red on main, green
   after 3.1.
 - [ ] 2.3 Plugin policy red: the policy assertion that the anyio pytest plugin
@@ -68,8 +68,11 @@
   (design.md D1–D3). Proof: 2.1–2.3 green; the sample files run with zero
   warnings under the configuration alone.
 - [ ] 3.2 `src/quarry_workflows/__init__.py`: the commented preload
-  `import quarry_models.credibility  # noqa: F401` (design.md D4). Proof: 2.5
-  green — the whole e2e file under the policy.
+  `import quarry_models.credibility` at its sorted position in the import
+  block, with the module-level explicit reference
+  `_ = quarry_models.credibility` (design.md D4; no ignore comment in any
+  tool's syntax). Proof: 2.5 green — the whole e2e file under the policy;
+  pyright, ruff check, ruff format --check and vulture clean (D4's probes).
 - [ ] 3.3 `tests/unit/test_http_forging.py`: assert the re-validation emission
   (a second `pytest.warns` around the activity round-trip in
   `test_multipart_ignores_body_when_populated`, design.md D5). Proof: 2.6

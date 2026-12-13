@@ -14,7 +14,7 @@ A warning raised while project code runs SHALL fail the run. Every pytest suite 
 #### Scenario: The enforcement is the shared configuration
 
 - **WHEN** the pytest configuration in `pyproject.toml` is read
-- **THEN** `filterwarnings` is exactly `["error"]` and `asyncio_default_fixture_loop_scope` is explicitly set, and the policy test in `tests/unit/test_warnings_policy.py` fails if either value is weakened or removed
+- **THEN** `filterwarnings` is exactly `["error"]` and `asyncio_default_fixture_loop_scope` is exactly `function` (behavior-preserving: every async fixture is function-scoped), and the policy test in `tests/unit/test_warnings_policy.py` fails if either value is changed or removed
 
 #### Scenario: CI steps that run project code outside pytest fail on a warning
 

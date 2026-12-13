@@ -50,7 +50,7 @@ locally and in CI, and in every CI step that runs project code.
 ## Impact
 
 - `pyproject.toml` (`[tool.pytest.ini_options]`); `src/quarry_workflows/__init__.py`
-  (one commented preload line); `tests/unit/test_http_forging.py` (assert the
+  (a commented preload import, explicitly referenced); `tests/unit/test_http_forging.py` (assert the
   re-validation emission); new `tests/unit/test_warnings_policy.py`;
   `.github/workflows/ci.yml` (three step envs, one comment).
 - No dependency change (`uv.lock` untouched); no schema, config-surface or

@@ -82,12 +82,14 @@ fetched sources are in the evidence bundle.
      `quarry_models.credibility` before any test) does **not** help: the
      sandbox still warns. The module must ride the workflow package's own
      initial load.
-   - A scratch copy of the tree with one preload line in
-     `src/quarry_workflows/__init__.py`
-     (`import quarry_models.credibility  # noqa: F401`, commented): the whole
-     e2e file **10 passed in 51 s** under the trio, zero warnings. `ruff
-     check` and `vulture --min-confidence 60` (with `ci/vulture_allowlist.py`)
-     are clean on the scratch `src/`.
+   - A scratch copy of the tree with a commented preload of
+     `quarry_models.credibility` in `src/quarry_workflows/__init__.py`: the
+     whole e2e file **10 passed in 51 s** under the trio, zero warnings.
+     `ruff check` and `vulture --min-confidence 60` (with
+     `ci/vulture_allowlist.py`) are clean on the scratch `src/`. Measured with
+     the plain import form; D4's prescribed form adds an explicit reference
+     and sorted placement so pyright strict passes too — the preload
+     mechanism is unchanged, and the build re-runs this e2e proof (task 2.5).
    - The deliberate-warning test under the trio:
      `tests/unit/test_http_forging.py::test_multipart_ignores_body_when_populated`
      fails (1 failed, 14 passed). The construction warning is asserted
@@ -146,7 +148,8 @@ targeted ignore filter — refused while unloading is available (and a release
 fixes the import besides). Fail-closed: a future test that needs the anyio
 mark fails loudly under the policy (unknown-mark warning → error) until the
 plugin is deliberately re-enabled. The anyio library stays importable for its
-runtime dependents (httpx, starlette, temporalio, mitmproxy) — measured.
+runtime dependents — uv.lock's four anyio dependents are httpx, openai,
+sse-starlette and starlette (measured).
 
 ### D2. `filterwarnings = ["error"]` replaces `["error::ResourceWarning"]`
 
@@ -168,7 +171,7 @@ function-scoped, and every broader-scoped fixture in the tree is sync
 The sandbox warns when a module is imported after initial workflow load; the
 warning becomes a retryable failure under the policy and the workflow task
 retries forever (measured, §4). Package initialization runs during the initial
-load of every registered workflow, so one commented preload line there puts
+load of every registered workflow, so a commented preload import there puts
 the module in the initial set for all of them — covering the three constructor
 modules (`candidate_sources.py`, `diff_scan.py`, `exploitation_loop.py`) and
 future ones. The validator's lazy import stays: its comment
@@ -178,10 +181,35 @@ future ones. The validator's lazy import stays: its comment
 three wiring sites); catching or ignoring the warning (refused); moving the
 derivation out of the validator (breaks the every-construction-site invariant
 its docstring names); a controller-side pre-import (measured insufficient).
-Form: `import quarry_models.credibility  # noqa: F401` with the reason
-comment; ruff and vulture clean (measured on the scratch copy). The module is
-pure (enum, typing, `quarry.panel_config`, `quarry.schemas`; no import-time
-I/O), so the preload is sandbox-safe.
+
+Form: `import quarry_models.credibility` at its sorted position in the
+package's import block (plain imports sort before from-imports), with the
+reason comment, plus a module-level explicit reference after the import
+block: `_ = quarry_models.credibility`. No ignore comment in any tool's
+syntax. Probed in the worktree's own `.venv` (the toolchain §Measured evidence
+names; `src/` identical to the pinned head): each form was appended to
+`src/quarry_workflows/__init__.py`, checked on the file with pyright (strict,
+the pyproject config), ruff check, ruff format --check and vulture
+(`--min-confidence 60` with `ci/vulture_allowlist.py`), then reverted
+byte-identical.
+
+- The earlier `# noqa: F401` form fails pyright strict:
+  `Import "quarry_models.credibility" is not accessed (reportUnusedImport)`,
+  1 error — pyright does not honor noqa (ruff and vulture pass it). The
+  repository's zero-ignore policy bans `# pyright: ignore`, so the form is
+  refused: it cannot satisfy both this preload and the pyright battery
+  (task 4.4).
+- A same-name alias (`import quarry_models.credibility as credibility`)
+  fails pyright (`reportUnusedImport`) and ruff (`F401`) alike: a dotted
+  import aliased to its last component is not a re-export. Rejected.
+- The prescribed form: pyright 0 errors; ruff check clean; ruff format
+  --check clean; vulture clean. An import smoke test proves the mechanism:
+  after `import quarry_workflows`, `quarry_models.credibility` is in
+  `sys.modules`. The e2e proof under the trio (§4) was measured with the
+  plain import; the build re-runs it with this form (task 2.5).
+
+The module is pure (enum, typing, `quarry.panel_config`, `quarry.schemas`;
+no import-time I/O), so the preload is sandbox-safe.
 
 ### D5. The deliberate multipart/body warning stays; the test asserts both emissions
 
@@ -204,7 +232,12 @@ rule's scope. The policy check's classification: a step whose `run` executes
 excluded — covered by D2). Excluded because they do not execute project code:
 ruff/pyright (static analysis), uvx vulture (parses source), hadolint, the
 docker build (Dockerfile RUN lines install only), the openspec gate (node),
-shell-only steps.
+shell-only steps. The classification is scoped to `.github/workflows/ci.yml`;
+the sibling workflows are outside it: `quarry-scan.yml` is a reusable
+`workflow_call` workflow that runs quarry code in a consumer's CI on a
+caller-pinned ref (never dispatched on this repository — ci.yml contains no
+`uses:` of it), and `release.yml` (tag-only) runs no project code
+(`uv export`, cosign, gh, docker).
 
 ### D7. The policy check is a unit test, not a new CI step
 
