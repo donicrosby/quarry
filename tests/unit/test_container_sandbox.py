@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
@@ -39,11 +40,14 @@ from quarry.schemas import (
 from quarry_activities.sandbox import (
     BLOCKED_ENV_PREFIXES,
     DEFAULT_MEMORY_LIMIT,
+    DEFAULT_PIDS_LIMIT,
+    DEFAULT_TMPFS_OPTIONS,
     EGRESS_ALLOWED_IPS_ENV,
     HARD_TIMEOUT_SECONDS,
     MAX_OUTPUT_BYTES,
     ContainerSandbox,
     SandboxBackend,
+    SandboxEngineError,
     SandboxResult,
     egress_network_name,
 )
@@ -139,13 +143,11 @@ class TestContainerSandboxProtocol:
 
 
 class TestContainerSandboxCanaryCapDrop:
-    def test_canary_active_drops_net_raw_and_net_admin(self, tmp_path: Path) -> None:
-        """While a canary is active the sandbox must not forge the target source IP."""
+    def test_canary_active_drops_all_capabilities(self, tmp_path: Path) -> None:
+        """All capabilities are dropped, with canary drops retained explicitly."""
         spec = _minimal_spec()
-        sb = ContainerSandbox()
-
         with patch("subprocess.run", return_value=_make_proc()) as mock_run:
-            sb.run(
+            ContainerSandbox().run(
                 spec,
                 work_dir=tmp_path,
                 resolved_env={},
@@ -159,19 +161,93 @@ class TestContainerSandboxCanaryCapDrop:
             for idx, part in enumerate(docker_args)
             if part == "--cap-drop" and idx + 1 < len(docker_args)
         ]
-        assert "NET_RAW" in drops
-        assert "NET_ADMIN" in drops
+        assert drops == ["ALL", "NET_RAW", "NET_ADMIN"]
 
-    def test_no_canary_keeps_raw_sockets(self, tmp_path: Path) -> None:
-        """Ping-based proofs without a canary keep NET_RAW (default rationale)."""
-        spec = _minimal_spec()
-        sb = ContainerSandbox()
-
+    def test_no_canary_uses_an_empty_capability_set(self, tmp_path: Path) -> None:
+        """The default run drops all capabilities, including NET_RAW."""
         with patch("subprocess.run", return_value=_make_proc()) as mock_run:
-            sb.run(spec, work_dir=tmp_path, resolved_env={}, egress_policy=None)
+            ContainerSandbox().run(
+                _minimal_spec(), work_dir=tmp_path, resolved_env={}, egress_policy=None
+            )
 
         docker_args = _docker_run_call(mock_run)
-        assert "NET_RAW" not in docker_args
+        drops = [
+            docker_args[idx + 1]
+            for idx, part in enumerate(docker_args)
+            if part == "--cap-drop" and idx + 1 < len(docker_args)
+        ]
+        assert drops == ["ALL"]
+
+
+class TestContainerSandboxContainmentArgs:
+    """Default argv, one-wall opt-outs, and validation."""
+
+    def test_default_command_carries_all_four_walls(self, tmp_path: Path) -> None:
+        with patch("subprocess.run", return_value=_make_proc()) as mock_run:
+            ContainerSandbox().run(
+                _minimal_spec(), work_dir=tmp_path, resolved_env={}, egress_policy=None
+            )
+        args = _docker_run_call(mock_run)
+        assert args[args.index("--pids-limit") + 1] == str(DEFAULT_PIDS_LIMIT)
+        assert "--read-only" in args
+        assert args[args.index("--tmpfs") + 1] == f"/tmp:{DEFAULT_TMPFS_OPTIONS}"
+        assert args[args.index("--security-opt") + 1] == "no-new-privileges"
+        assert [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--cap-drop"] == ["ALL"]
+
+    @pytest.mark.parametrize(
+        ("build", "excluded"),
+        [
+            (lambda: ContainerSandbox(pids_limit=0), {"--pids-limit"}),
+            (lambda: ContainerSandbox(read_only=False), {"--read-only", "--tmpfs"}),
+            (lambda: ContainerSandbox(drop_capabilities=False), {"--cap-drop"}),
+            (lambda: ContainerSandbox(no_new_privileges=False), {"--security-opt"}),
+        ],
+        ids=[
+            "pids_limit=0",
+            "read_only=False",
+            "drop_capabilities=False",
+            "no_new_privileges=False",
+        ],
+    )
+    def test_each_opt_out_disables_only_its_own_wall(
+        self,
+        tmp_path: Path,
+        build: Callable[[], ContainerSandbox],
+        excluded: set[str],
+    ) -> None:
+        with patch("subprocess.run", return_value=_make_proc()) as mock_run:
+            build().run(_minimal_spec(), work_dir=tmp_path, resolved_env={}, egress_policy=None)
+        args = _docker_run_call(mock_run)
+        for flag in excluded:
+            assert flag not in args
+        expected_flags = {"--pids-limit", "--read-only", "--tmpfs", "--cap-drop", "--security-opt"}
+        assert expected_flags - excluded <= set(args)
+
+    def test_canary_drops_remain_when_capability_opt_out_is_set(self, tmp_path: Path) -> None:
+        with patch("subprocess.run", return_value=_make_proc()) as mock_run:
+            ContainerSandbox(drop_capabilities=False).run(
+                _minimal_spec(),
+                work_dir=tmp_path,
+                resolved_env={},
+                egress_policy=None,
+                canary_active=True,
+            )
+        args = _docker_run_call(mock_run)
+        assert [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--cap-drop"] == [
+            "NET_RAW",
+            "NET_ADMIN",
+        ]
+
+    def test_zero_process_limit_omits_flag(self, tmp_path: Path) -> None:
+        with patch("subprocess.run", return_value=_make_proc()) as mock_run:
+            ContainerSandbox(pids_limit=0).run(
+                _minimal_spec(), work_dir=tmp_path, resolved_env={}, egress_policy=None
+            )
+        assert "--pids-limit" not in _docker_run_call(mock_run)
+
+    def test_negative_process_limit_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="non-negative"):
+            ContainerSandbox(pids_limit=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -449,12 +525,21 @@ class TestContainerSandboxNetworkVerification:
         assert _docker_calls(mock_run, "run") == []
 
 
-# ---------------------------------------------------------------------------
-# Timeout handling
-# ---------------------------------------------------------------------------
+class TestContainerSandboxFailClosed:
+    def test_engine_refusal_raises_with_error_and_does_not_retry(self, tmp_path: Path) -> None:
+        with (
+            patch(
+                "subprocess.run",
+                return_value=_make_proc(stderr="unknown flag: --read-only", returncode=125),
+            ) as mock_run,
+            pytest.raises(SandboxEngineError, match="unknown flag: --read-only"),
+        ):
+            ContainerSandbox().run(
+                _minimal_spec(), work_dir=tmp_path, resolved_env={}, egress_policy=None
+            )
+        assert mock_run.call_count == 1
+        assert mock_run.call_args.args[0][:2] == ["docker", "run"]
 
-
-class TestContainerSandboxTimeout:
     def test_timeout_sets_timed_out_flag(self, tmp_path: Path) -> None:
         """subprocess.TimeoutExpired must map to timed_out=True in SandboxResult."""
         spec = _minimal_spec(timeout_seconds=1)
