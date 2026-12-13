@@ -111,6 +111,19 @@ the stream, and a finished scan's replay SHALL serve the same rows.
 - **WHEN** a record's text exceeds the string bound (projection test)
 - **THEN** the served row carries the bounded text with the truncation marker
 
+#### Scenario: Action reasoning attaches to its tool row
+
+- **WHEN** the scan's events carry an `agent.action_proposed` for a tool row's
+  role and iteration, the event stored the way the loop stores it — its payload's
+  iteration in string form (API test against a synthetic agent log and its events)
+- **THEN** the tool row carries the event's scrubbed hypothesis
+
+#### Scenario: No events leave the field empty
+
+- **WHEN** no `agent.action_proposed` events exist for the scan (API test against
+  a synthetic agent log)
+- **THEN** the rows render with the action-reasoning field empty
+
 ### Requirement: Live agent screen
 
 The TUI SHALL provide a live agent screen: the scan id and current stage in its

@@ -71,8 +71,8 @@ unchanged.
 #### Scenario: Over-cap reasoning is truncated, never dropped
 
 - **WHEN** the reasoning text exceeds the character cap (loop test with a mock client)
-- **THEN** the stored text is cut to the cap and carries the truncation marker, and
-  the record is still written
+- **THEN** the stored text is `text[:cap] + marker` — the first cap characters plus
+  the truncation marker, stored length cap + marker — and the record is still written
 
 #### Scenario: Capture changes no loop behavior
 

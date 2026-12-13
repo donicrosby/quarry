@@ -119,6 +119,15 @@ same read the events router uses) and attaches each event's scrubbed hypothesis 
 the first tool row of the same role and iteration. No events — a synthetic log, an
 old scan — leaves the field empty and the rows still render.
 
+The two sides spell the iteration differently: the loop writes the event payload's
+`iteration` as a string (`loop.py:843`, `"iteration": str(iteration)`), and it stays
+a string through persistence, while the log record's `iteration` is an int
+(`agent_log.py:47`). Matching compares the string form — the record's int rendered
+to string — so the real loop's events attach; comparing the raw values would
+silently never match. The attachment test stores its synthetic events the way the
+loop stores them, string iteration included, so a fixture built with int iterations
+cannot pass by accident.
+
 Rejected: a separate action-reasoning row kind. An event has no JSONL line number,
 so its row would need a synthetic seq and break the line-number cursor; folding the
 hypothesis into the tool row keeps every row's seq a real line number and shows the
@@ -138,7 +147,9 @@ routers:
 - `GET /scans/{id}/agents` — one entry per log file under the scan's agents
   directory: role, instance id, record count, state, iteration count. State derives
   from the log: no `stop` record → running; `stop` with `final_answer` → finished;
-  any other stop reason → stopped.
+  any other stop reason → stopped. An agent that died without writing a `stop`
+  record reads as running here; the header's stage stream is the corrective signal
+  for the scan as a whole.
 - `GET /scans/{id}/agents/{role}/{instance_id}/events?after_seq=&limit=` — the
   projected rows for lines after the cursor, with `next_seq` and `skipped`.
 
