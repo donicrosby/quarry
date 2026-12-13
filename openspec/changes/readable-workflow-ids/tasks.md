@@ -47,7 +47,7 @@
 - [x] 3.8 The harness passes its label: `quarry benchmark local` sends
   `benchmark_label="local"`. Proof: a test asserts the start request carries it and the
   id is `quarry-test-local-{scan id}`.
-- [ ] 3.9 Whole suites green: all of `tests/unit` and `tests/golden`, then all of
+- [x] 3.9 Whole suites green: all of `tests/unit` and `tests/golden`, then all of
   `tests/integration` serially, on the build tip; counts recorded. Proof: the full-suite
   output.
 
