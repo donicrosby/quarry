@@ -25,6 +25,8 @@ from quarry.panel_config import DEFAULT_PANEL, RoleConfig
 from quarry.schemas import (
     MODEL_OMITTED_SEVERITY_RATIONALE_TEXT,
     AgentTask,
+    ArtifactKind,
+    ArtifactRef,
     BriefDocument,
     CandidateFinding,
     Confidence,
@@ -570,16 +572,20 @@ def _hunt_activity_impl(
     # Audit provenance: which KB artifact keys were consumed by reference. The
     # workflow records input_refs so the consumption boundary is inspectable
     # after the scan (fallback resolves nothing — empty list, resolved=False).
-    consumed_refs: list[dict[str, Any]] = [
-        {
-            "id": f"kb-{key.replace('/', '-')}",
-            "uri": f"file://{_kb_artifact_path(artifact_root, task.scan_id, key)}",
-            "kind": "knowledge_base",
-            "content_type": "application/json",
-            "sha256": "",
-            "size_bytes": 0,
-            "metadata": {},
-        }
+    # Build real ArtifactRef models: model_copy does not validate, and a raw
+    # dict on the model's list[ArtifactRef] field serializes with a pydantic
+    # warning (warnings are errors).
+    consumed_refs: list[ArtifactRef] = [
+        ArtifactRef(
+            id=f"kb-{key.replace('/', '-')}",
+            uri=f"file://{_kb_artifact_path(artifact_root, task.scan_id, key)}",
+            kind=ArtifactKind.KNOWLEDGE_BASE,
+            content_type="application/json",
+            sha256="",
+            size_bytes=0,
+            created_at=datetime.now(UTC),
+            metadata={},
+        )
         for key in kb_record_keys
     ]
     task = task.model_copy(update={"input_refs": [*_task_input_refs(task), *consumed_refs]})
