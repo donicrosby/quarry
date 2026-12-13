@@ -33,6 +33,7 @@ from quarry.schemas import (
     Provider,
     TargetInputRunRecord,
 )
+from quarry.target_content import neutralize_target_content_tags
 from quarry_activities.event_sink import make_event_sink
 from quarry_activities.model_cost import persist_model_invocations
 from quarry_artifacts.local import LocalArtifactStore
@@ -88,7 +89,9 @@ def latest_output_evidence(
     A record carries the full refs, so this works identically on a resume. The
     stored text is already scrubbed and wrapped; one wrapper is stripped here
     because the prompt template places the chunk inside its own
-    ``<target_content>`` block.
+    ``<target_content>`` block, and the text's own tag spellings are then
+    neutralized through the shared rule — a run whose output carries the
+    closing spelling cannot end the untrusted region early.
     """
     if not records:
         return []
@@ -105,7 +108,7 @@ def latest_output_evidence(
             text = store.get_bytes(ref).decode("utf-8", errors="replace")
         except Exception:
             continue
-        chunks.append(f"{label}:\n{_unwrap_target_content(text)}")
+        chunks.append(f"{label}:\n{neutralize_target_content_tags(_unwrap_target_content(text))}")
     return chunks
 
 

@@ -15,6 +15,11 @@ For a memory-safety finding of a scan that names an image target, the prove stag
 - **WHEN** the prove loop runs a candidate input against the image target
 - **THEN** the exit code, the classification and the bounded scrubbed output of that run are available to the loop's next turn, the output inside the target-content tags
 
+#### Scenario: Run output cannot end the untrusted region
+
+- **WHEN** a run's output carries the wrapper's closing tag spelling
+- **THEN** the next turn renders it inert inside the single target-content region, and no run output can end that region early
+
 #### Scenario: The loop gets no shell
 
 - **WHEN** the prove loop is given its tools for a memory-safety finding

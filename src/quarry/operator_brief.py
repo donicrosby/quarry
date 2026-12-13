@@ -23,11 +23,11 @@ the bound and its setting.
 from __future__ import annotations
 
 import json
-import re
 from contextlib import suppress
 from typing import cast
 
 from quarry.schemas import BriefDocument
+from quarry.target_content import neutralize_target_content_tags
 
 #: Roles whose prompts receive the brief. The validator is deliberately absent.
 BRIEF_RECIPIENT_ROLES: frozenset[str] = frozenset({"hunt", "gapfill", "prove"})
@@ -35,17 +35,6 @@ BRIEF_RECIPIENT_ROLES: frozenset[str] = frozenset({"hunt", "gapfill", "prove"})
 
 class OperatorBriefBoundError(ValueError):
     """A brief exceeds a configured bound; the message names the bound."""
-
-
-#: A document may spell the evidence wrapper's own tag; the closing spelling
-#: would otherwise end the untrusted region early. Matched case-insensitively
-#: because a reader does not require the template's exact casing.
-_TARGET_CONTENT_TAG = re.compile(r"<(/?)target_content>", re.IGNORECASE)
-
-
-def _neutralize_target_content_tags(value: str) -> str:
-    """Make document-provided tag spellings inert; every other byte is untouched."""
-    return _TARGET_CONTENT_TAG.sub(lambda match: f"<\\{match.group(1)}target_content>", value)
 
 
 def brief_evidence_chunks(brief: list[BriefDocument] | None, role: str) -> list[str]:
@@ -66,8 +55,8 @@ def brief_evidence_chunks(brief: list[BriefDocument] | None, role: str) -> list[
     if role not in BRIEF_RECIPIENT_ROLES:
         return []
     return [
-        f"operator_brief document {index} [{_neutralize_target_content_tags(document.name)}]:\n"
-        f"{_neutralize_target_content_tags(document.text)}"
+        f"operator_brief document {index} [{neutralize_target_content_tags(document.name)}]:\n"
+        f"{neutralize_target_content_tags(document.text)}"
         for index, document in enumerate(brief or [], start=1)
     ]
 
