@@ -50,6 +50,7 @@ from quarry.schemas import (
     Scan,
     Severity,
     SourceRef,
+    VulnerabilityClass,
 )
 from quarry_activities.inputs import DeliverIntegrationsInput
 from quarry_workflows.coverage_stage import (
@@ -155,6 +156,10 @@ def promote_with_dynamic_evidence(
     Called from the dynamic_validate sub-step of AGENTIC_VALIDATE; never called
     from workflow code that runs under Temporal's sandbox (pure function, no I/O).
     """
+    # HTTP responses cannot demonstrate memory-safety crashes; preserve the
+    # needs_proof status instead of promoting on status-code corroboration.
+    if candidate.vuln_class is VulnerabilityClass.MEMORY_SAFETY:
+        return None
     if capture.status_code < 200 or capture.status_code >= 300:
         return None
 
