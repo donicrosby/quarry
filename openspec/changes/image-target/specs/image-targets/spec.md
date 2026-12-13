@@ -121,7 +121,7 @@ A run against an image target SHALL execute the target's fixed argument vector w
 #### Scenario: Output over the bound is truncated
 
 - **WHEN** a stream exceeds the output bound
-- **THEN** it is truncated to the bound and the truncation is recorded on the capture
+- **THEN** it is truncated to the bound and the truncation is recorded on the capture, and the harness holds no more than the bound of each stream while the run is in flight
 
 #### Scenario: An infrastructure failure is never an outcome
 

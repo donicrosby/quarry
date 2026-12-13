@@ -15,8 +15,9 @@ it runs one input. This module owns the three activities that make that true:
   infrastructure codes are never a verdict.
 
 Activities are sync (they run in the worker's thread pool). Each core
-implementation takes a ``run_command`` callable so tests exercise the exact
-container invocation without a daemon.
+implementation takes an injected runner — ``run_command`` for the engine
+inspect/pull calls and the visibility probe, ``run_process`` for a bounded run —
+so tests exercise the exact container invocation without a daemon.
 """
 
 from __future__ import annotations
@@ -93,6 +94,27 @@ INFRASTRUCTURE_EXIT_CODES: frozenset[int] = frozenset({125, 126, 127})
 DEFAULT_OUTPUT_LIMIT_BYTES = 10 * 1024
 
 RunCommand = Callable[..., subprocess.CompletedProcess[str]]
+
+
+@dataclass(frozen=True)
+class BoundedRunResult:
+    """One process run whose streams were read under a hard per-stream cap.
+
+    ``stdout``/``stderr`` hold at most the cap each, and ``*_truncated`` says a
+    stream had more bytes that were discarded as they arrived. ``timed_out``
+    means the caller's time limit expired and the child was killed; the streams
+    then hold whatever had been read up to that point.
+    """
+
+    exit_code: int
+    stdout: bytes
+    stderr: bytes
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+    timed_out: bool = False
+
+
+RunProcess = Callable[..., BoundedRunResult]
 
 
 class TargetImageError(RuntimeError):
@@ -426,6 +448,112 @@ def _cap_stream(text: str, limit_bytes: int) -> tuple[str, bool]:
     return encoded[:limit_bytes].decode("utf-8", errors="replace"), True
 
 
+#: Bytes read per call while draining a run's stream. The reader keeps at most
+#: the stream's cap and drops everything past it as it arrives, so this bounds
+#: the harness's own memory independently of what the target writes.
+_STREAM_CHUNK_BYTES = 64 * 1024
+
+#: How long the main thread waits for a stream reader after the child has been
+#: reaped. A reader still blocked means something outside the child holds the
+#: pipe; the stream is closed to release it and the partial capture is used.
+_READER_JOIN_TIMEOUT_SECONDS = 10
+
+
+def _drain_stream(stream: Any, limit_bytes: int, sink: list[tuple[bytes, bool]]) -> None:
+    """Read *stream* to EOF, keeping at most *limit_bytes* and discarding the rest."""
+    kept = bytearray()
+    truncated = False
+    try:
+        while True:
+            chunk = stream.read(_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            room = limit_bytes - len(kept)
+            if room > 0:
+                kept.extend(chunk[:room])
+            if len(chunk) > room:
+                truncated = True
+    except (OSError, ValueError):
+        # The stream was closed under the reader (timeout cleanup); the bytes
+        # read so far are still the capture.
+        pass
+    finally:
+        with suppress(Exception):
+            stream.close()
+        sink.append((bytes(kept), truncated))
+
+
+def run_bounded_process(
+    command: list[str],
+    *,
+    timeout_seconds: int,
+    output_limit_bytes: int,
+) -> BoundedRunResult:
+    """Run *command*, reading each stream under a hard byte cap.
+
+    Each stream is drained through fixed-size chunks by its own reader thread
+    (two pipes read one after the other would deadlock on a target that fills
+    the pipe it is not being read from). Only the first ``output_limit_bytes``
+    of each stream are kept; the rest is discarded as it arrives, so a target
+    that floods cannot exhaust harness memory no matter how much it writes.
+    The time limit is the caller's: on expiry the child is killed and the
+    partial streams are returned with ``timed_out`` set.
+    """
+    limit = max(0, output_limit_bytes)
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    stdout_pipe = proc.stdout
+    stderr_pipe = proc.stderr
+    assert stdout_pipe is not None and stderr_pipe is not None
+    sinks: dict[str, list[tuple[bytes, bool]]] = {"stdout": [], "stderr": []}
+    readers = [
+        threading.Thread(
+            target=_drain_stream, args=(stdout_pipe, limit, sinks["stdout"]), daemon=True
+        ),
+        threading.Thread(
+            target=_drain_stream, args=(stderr_pipe, limit, sinks["stderr"]), daemon=True
+        ),
+    ]
+    for reader in readers:
+        reader.start()
+
+    timed_out = False
+    try:
+        exit_code = proc.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        exit_code = 124
+        with suppress(Exception):
+            proc.kill()
+        with suppress(Exception):
+            proc.wait(timeout=5)
+
+    for reader in readers:
+        reader.join(timeout=_READER_JOIN_TIMEOUT_SECONDS)
+    if any(reader.is_alive() for reader in readers):
+        with suppress(Exception):
+            stdout_pipe.close()
+        with suppress(Exception):
+            stderr_pipe.close()
+        for reader in readers:
+            reader.join(timeout=5)
+
+    stdout, stdout_truncated = sinks["stdout"][0] if sinks["stdout"] else (b"", False)
+    stderr, stderr_truncated = sinks["stderr"][0] if sinks["stderr"] else (b"", False)
+    return BoundedRunResult(
+        exit_code=exit_code,
+        stdout=stdout,
+        stderr=stderr,
+        stdout_truncated=stdout_truncated,
+        stderr_truncated=stderr_truncated,
+        timed_out=timed_out,
+    )
+
+
 @dataclass(frozen=True)
 class TargetRunClassification:
     """One image-target run through the shared crash oracle."""
@@ -487,7 +615,7 @@ def classify_target_run(
 def run_target_input_impl(
     inp: TargetInputRunInput,
     *,
-    run_command: RunCommand = _default_run_command,
+    run_process: RunProcess = run_bounded_process,
     scrubber: Scrubber | None = None,
 ) -> TargetInputCapture:
     """Stage one input, run it once against the image target, and capture it.
@@ -495,8 +623,11 @@ def run_target_input_impl(
     Every control is enforced here: the fixed vector with its entrypoint
     override, a read-only input mount, no network unless the recorded opt-in
     resolves to a destination-set network, the memory cap, the time limit (the
-    container is killed on expiry), and the output bound (truncation recorded).
-    Streams are scrubbed and stored quarantined; their refs ride the capture.
+    container is killed on expiry), and the output bound. The bound is applied
+    to what the process runner buffers, not only to what is stored: the
+    production runner keeps at most the cap per stream and discards the rest as
+    it arrives, so a flooding target cannot exhaust harness memory. Streams are
+    scrubbed and stored quarantined; their refs ride the capture.
     """
     spec = ResolvedImageTargetSpec.model_validate_json(inp.image_target_json)
     input_ref = ArtifactRef.model_validate_json(inp.input_artifact_json)
@@ -523,29 +654,25 @@ def run_target_input_impl(
         network=network,
     )
 
-    start = time.monotonic()
-    timed_out = False
-    try:
-        proc = run_command(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=spec.time_limit_seconds,
-        )
-        stdout = proc.stdout
-        stderr = proc.stderr
-        exit_code = proc.returncode
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        stdout = _decode_partial(exc.stdout)
-        stderr = _decode_partial(exc.stderr)
-        exit_code = 124
-        _kill_container(container_name)
-    elapsed_ms = int((time.monotonic() - start) * 1000)
-
     limit = spec.output_limit_bytes or DEFAULT_OUTPUT_LIMIT_BYTES
-    stdout, stdout_truncated = _cap_stream(stdout, limit)
-    stderr, stderr_truncated = _cap_stream(stderr, limit)
+    start = time.monotonic()
+    result = run_process(
+        command,
+        timeout_seconds=spec.time_limit_seconds,
+        output_limit_bytes=limit,
+    )
+    elapsed_ms = int((time.monotonic() - start) * 1000)
+    timed_out = result.timed_out
+    exit_code = result.exit_code
+    if timed_out:
+        _kill_container(container_name)
+
+    # The process runner already bounds what it buffers; this is the text-level
+    # guard that keeps the stored stream inside the byte bound even when a
+    # multibyte sequence straddles the cut.
+    stdout, capped_stdout = _cap_stream(result.stdout.decode("utf-8", errors="replace"), limit)
+    stderr, capped_stderr = _cap_stream(result.stderr.decode("utf-8", errors="replace"), limit)
+    truncated = result.stdout_truncated or result.stderr_truncated or capped_stdout or capped_stderr
 
     active_scrubber = scrubber or Scrubber()
     stdout_scrub = active_scrubber.scrub(stdout)
@@ -596,21 +723,13 @@ def run_target_input_impl(
         signal=classified.signal,
         sanitizer=classified.sanitizer,
         reason=classified.reason,
-        truncated=stdout_truncated or stderr_truncated,
+        truncated=truncated,
         scrubber_hits=scrubber_hits,
         redaction_status=redaction_status,
         stdout_artifact_ref=stdout_ref.id,
         stderr_artifact_ref=stderr_ref.id,
         artifact_refs=[stdout_ref, stderr_ref],
     )
-
-
-def _decode_partial(raw: bytes | str | None) -> str:
-    if raw is None:
-        return ""
-    if isinstance(raw, bytes):
-        return raw.decode("utf-8", errors="replace")
-    return raw
 
 
 @activity.defn(name="target-input-run")
