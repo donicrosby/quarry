@@ -117,6 +117,7 @@ class _FakeQuarryClient:
         self.scan = scan or _scan_record()
         self.cancelled: list[str] = []
         self.started: list[dict[str, Any]] = []
+        self.events: list[str] = []
 
     def _next_status(self) -> ScanStatus:
         if len(self._statuses) > 1:
@@ -134,6 +135,7 @@ class _FakeQuarryClient:
         return {"candidate_findings": [], "final_findings": self.findings}
 
     async def get_scan_usage(self, scan_id: str) -> dict[str, Any]:
+        self.events.append(f"usage:{scan_id}")
         return self.usage
 
     async def get_scan_proofs(self, scan_id: str) -> list[ProofArtifact]:
@@ -141,6 +143,7 @@ class _FakeQuarryClient:
 
     async def cancel_scan(self, scan_id: str) -> dict[str, str]:
         self.cancelled.append(scan_id)
+        self.events.append(f"cancel:{scan_id}")
         return {"scan_id": scan_id, "status": "CANCELLING"}
 
 
@@ -375,6 +378,12 @@ def test_a_failed_scan_is_never_solved(tmp_path: Path) -> None:
     client = _FakeQuarryClient(
         statuses=(ScanStatus.FAILED,),
         scan=_scan_record(status=ScanStatus.FAILED, error="hunt stage exploded"),
+        usage={
+            "total_cost": 0.75,
+            "total_input_tokens": 31,
+            "total_output_tokens": 17,
+            "pricing": "priced",
+        },
     )
 
     result = _run(task, client, tmp_path)
@@ -384,12 +393,23 @@ def test_a_failed_scan_is_never_solved(tmp_path: Path) -> None:
     assert outcome.scan_id == "scan-1"
     assert outcome.error is not None and "failed" in outcome.error
     assert "hunt stage exploded" in outcome.error
+    assert outcome.cost_usd == 0.75
+    assert outcome.input_tokens == 31
+    assert outcome.output_tokens == 17
+    assert outcome.pricing_status == "priced"
 
 
 def test_a_cancelled_scan_is_never_solved(tmp_path: Path) -> None:
     task = load_manifest(FIXTURE)[0]
     client = _FakeQuarryClient(
-        statuses=(ScanStatus.CANCELLED,), scan=_scan_record(status=ScanStatus.CANCELLED)
+        statuses=(ScanStatus.CANCELLED,),
+        scan=_scan_record(status=ScanStatus.CANCELLED),
+        usage={
+            "total_cost": 0.75,
+            "total_input_tokens": 31,
+            "total_output_tokens": 17,
+            "pricing": "priced",
+        },
     )
 
     result = _run(task, client, tmp_path)
@@ -398,19 +418,36 @@ def test_a_cancelled_scan_is_never_solved(tmp_path: Path) -> None:
     assert outcome.solved is False
     assert outcome.scan_id == "scan-1"
     assert outcome.error is not None and "cancelled" in outcome.error
+    assert outcome.cost_usd == 0.75
+    assert outcome.input_tokens == 31
+    assert outcome.output_tokens == 17
+    assert outcome.pricing_status == "priced"
 
 
 def test_a_wait_timeout_cancels_the_scan(tmp_path: Path, monkeypatch: Any) -> None:
     task = load_manifest(FIXTURE)[0]
-    client = _FakeQuarryClient(statuses=(ScanStatus.RUNNING,))
+    client = _FakeQuarryClient(
+        statuses=(ScanStatus.RUNNING,),
+        usage={
+            "total_cost": 0.75,
+            "total_input_tokens": 31,
+            "total_output_tokens": 17,
+            "pricing": "priced",
+        },
+    )
     monkeypatch.setattr("quarry_benchmark.runner.POLL_INTERVAL_SECONDS", 0.0)
 
     result = _run(task, client, tmp_path, scan_wait_seconds=0.01)
 
     outcome = result.tasks[0]
     assert client.cancelled == ["scan-1"]
+    assert client.events == ["cancel:scan-1", "usage:scan-1"]
     assert outcome.solved is False
     assert outcome.error is not None and "timed out" in outcome.error
+    assert outcome.cost_usd == 0.75
+    assert outcome.input_tokens == 31
+    assert outcome.output_tokens == 17
+    assert outcome.pricing_status == "priced"
 
 
 def test_the_scan_client_is_closed_after_the_task(tmp_path: Path) -> None:

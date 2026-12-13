@@ -357,11 +357,16 @@ def _run_scan_task(
     }:
         if time.monotonic() >= deadline:
             asyncio.run(_await(client.cancel_scan(scan_id)))
+            usage = asyncio.run(_await(client.get_scan_usage(scan_id)))
             return _failed_outcome(
                 task,
                 error=f"scan wait timed out after {scan_wait_seconds}s; scan {scan_id} cancelled",
                 started=started,
                 scan_id=scan_id,
+                cost=float(usage.get("total_cost") or 0.0),
+                input_tokens=int(usage.get("total_input_tokens") or 0),
+                output_tokens=int(usage.get("total_output_tokens") or 0),
+                pricing_status=str(usage.get("pricing", "unpriced")),
             )
         time.sleep(POLL_INTERVAL_SECONDS)
         scan = asyncio.run(_await(client.get_scan(scan_id)))
@@ -369,11 +374,16 @@ def _run_scan_task(
     status = _scan_terminal_status(scan.status)
     if status != "COMPLETED":
         detail = scan.error or "no error detail"
+        usage = asyncio.run(_await(client.get_scan_usage(scan_id)))
         return _failed_outcome(
             task,
             error=f"scan {scan_id} ended {status.lower()}: {detail}",
             started=started,
             scan_id=scan_id,
+            cost=float(usage.get("total_cost") or 0.0),
+            input_tokens=int(usage.get("total_input_tokens") or 0),
+            output_tokens=int(usage.get("total_output_tokens") or 0),
+            pricing_status=str(usage.get("pricing", "unpriced")),
         )
 
     findings = asyncio.run(_await(client.get_findings(scan_id)))["final_findings"]
@@ -756,6 +766,7 @@ def _failed_outcome(
     cost: float = 0.0,
     input_tokens: int = 0,
     output_tokens: int = 0,
+    pricing_status: str | None = None,
 ) -> TaskOutcome:
     return TaskOutcome(
         task_id=task.task_id,
@@ -766,4 +777,5 @@ def _failed_outcome(
         wall_clock_seconds=time.monotonic() - started,
         error=error,
         scan_id=scan_id,
+        pricing_status=pricing_status,
     )
