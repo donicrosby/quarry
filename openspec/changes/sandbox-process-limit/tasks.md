@@ -75,7 +75,7 @@
   Add `TestProcessLimit::test_cpu_and_address_space_limits_unchanged` (a sandboxed
   command reports its own rlimits). Proof: 2.1 and 2.2 green; the CPU/AS regression
   test green.
-- [ ] 3.4 Whole-suite verification: `tests/unit`, `tests/golden`, `tests/integration`
+- [x] 3.4 Whole-suite verification: `tests/unit`, `tests/golden`, `tests/integration`
   all pass, including the eight busy-account failures named in design.md; the
   CI-equivalent battery (lock check, ruff, format check, pyright, vulture; prompt lint
   if prompts are touched). Proof: full-suite and gate output.
