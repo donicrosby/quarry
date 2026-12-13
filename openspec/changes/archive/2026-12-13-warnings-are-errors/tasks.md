@@ -114,12 +114,14 @@
 
 ## 5. Review
 
-- [ ] 5.1 Spec review: the change reviewed against the brief — citations,
+- [x] 5.1 Spec review: the change reviewed against the brief — citations,
   scenarios and their fail-closed twins, the decisions, the anyio evidence,
   the outside-pytest step list, the home, the ticks, the branch proofs. Proof:
   the review outcome.
-- [ ] 5.2 Build review: conformance of the built change to the delta, the whole
+- [x] 5.2 Build review: conformance of the built change to the delta, the whole
   suites re-run by the reviewer. Proof: the review outcome.
+
+Review record: the spec review required changes; the spec was fixed and an independent second review passed. The build review passed on the first review, with the whole suites re-run by the reviewer and an empty warnings summary in each.
 
 ## 6. Landing
 
@@ -128,7 +130,9 @@
 - [ ] 6.2 The instruction-file row (design.md §Migration Plan) applied under
   the approval flow for instruction files, or named under Deviations. Proof:
   the commit, or the deviation note.
-- [ ] 6.3 Close through the CLI: `validate warnings-are-errors --strict`, then
+
+  Open for now (6.2): the row is named by the build and in the pull request body; it is applied only under the instruction-file approval.
+- [x] 6.3 Close through the CLI: `validate warnings-are-errors --strict`, then
   `archive warnings-are-errors --yes` (clock pinned to UTC); the store gate
   prints `openspec: OK`; the new requirement appears exactly once under
   `openspec/specs/quality-and-testing/`. Proof: the archive line and the gate
@@ -136,5 +140,9 @@
 - [ ] 6.4 The pull request, CI green on the exact head, the merge on the
   approval word, the tree check, the shared checkout fast-forwarded. Proof:
   the pull request and run records.
+
+  Open for now (6.4): its proof is the pull request and the merge, which cannot exist before this file is frozen.
 - [ ] 6.5 Lane branch cleanup: bundle first (sha256 and log beside it), delete
   only branches provably landed. Proof: the bundle and log.
+
+  Open for now (6.5): it follows the merge; branches are bundled and deleted only after it.
