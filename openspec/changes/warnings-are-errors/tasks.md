@@ -89,20 +89,20 @@
   surfaces (the guard hid during-test warnings from summary censuses; the run
   under the policy enumerates them). Proof: the census list closed, each fix
   named; no ignore added.
-- [ ] 3.7 No dependency change: `uv.lock` untouched. Proof:
+- [x] 3.7 No dependency change: `uv.lock` untouched. Proof:
   `git diff origin/main -- uv.lock` empty.
 
 ## 4. Whole-suite proof (build)
 
-- [ ] 4.1 The whole `tests/unit` and `tests/golden` suites green with an empty
+- [x] 4.1 The whole `tests/unit` and `tests/golden` suites green with an empty
   warnings summary; counts recorded. Proof: the full-suite output.
-- [ ] 4.2 The whole `tests/integration` suite green (serial, `-n 0`) with an
+- [x] 4.2 The whole `tests/integration` suite green (serial, `-n 0`) with an
   empty warnings summary; counts recorded. Proof: the full-suite output.
-- [ ] 4.3 The browser files green with empty warnings summaries:
+- [x] 4.3 The browser files green with empty warnings summaries:
   `test_browser_login_resolver.py` and the real-browser e2e pair with the
   pinned Chromium (`QUARRY_BROWSER_TESTS=1`); counts recorded. Proof: the
   suite outputs.
-- [ ] 4.4 The CI-equivalent battery: `uv lock --check`, ruff check, ruff format
+- [x] 4.4 The CI-equivalent battery: `uv lock --check`, ruff check, ruff format
   --check, pyright, vulture (min-confidence 60 with the ci allowlist),
   `pre-commit run --all-files`, `bash scripts/openspec-validate.sh`
   (`openspec: OK`), the range scan clean, the repository identity on every
