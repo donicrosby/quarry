@@ -37,12 +37,37 @@ def test_a_brief_within_every_bound_is_accepted() -> None:
 
 def test_an_oversized_document_names_the_size_bound() -> None:
     with pytest.raises(OperatorBriefBoundError) as exc_info:
-        enforce_operator_brief_bounds(_brief("x" * 65), max_documents=2, max_document_chars=64)
+        enforce_operator_brief_bounds(
+            [BriefDocument(name="doc", text="x" * 62)],
+            max_documents=2,
+            max_document_chars=64,
+        )
 
     message = str(exc_info.value)
-    assert "doc-1" in message
     assert "65 characters" in message
     assert "64" in message
+    assert "operator_brief_max_document_chars" in message
+
+
+def test_a_document_at_the_character_bound_is_accepted() -> None:
+    enforce_operator_brief_bounds(
+        [BriefDocument(name="doc", text="x" * 61)],
+        max_documents=2,
+        max_document_chars=64,
+    )
+
+
+def test_an_oversized_name_counts_toward_the_document_bound() -> None:
+    with pytest.raises(OperatorBriefBoundError) as exc_info:
+        enforce_operator_brief_bounds(
+            [BriefDocument(name="n" * 1_000, text="x")],
+            max_documents=2,
+            max_document_chars=100,
+        )
+
+    message = str(exc_info.value)
+    assert "1001 characters" in message
+    assert "100 characters" in message
     assert "operator_brief_max_document_chars" in message
 
 

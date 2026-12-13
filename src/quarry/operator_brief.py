@@ -95,9 +95,10 @@ def enforce_operator_brief_bounds(
         raise OperatorBriefBoundError(msg)
     if max_document_chars is not None:
         for document in brief:
-            if len(document.text) > max_document_chars:
+            document_chars = len(document.name) + len(document.text)
+            if document_chars > max_document_chars:
                 msg = (
-                    f"Operator brief document '{document.name}' is {len(document.text)} "
+                    f"Operator brief document '{document.name}' is {document_chars} "
                     f"characters; the configured bound is {max_document_chars} characters "
                     "(scan_defaults.operator_brief_max_document_chars)."
                 )
