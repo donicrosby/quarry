@@ -28,21 +28,21 @@
 
 ## 2. Red proofs (build; each proof is its own task; red on main first)
 
-- [ ] 2.1 Busy-account red test: add
+- [x] 2.1 Busy-account red test: add
   `TestProcessLimit::test_forking_command_succeeds_on_busy_account` to
   `tests/integration/test_local_sandbox.py`. A fixture starts `NPROC_ALLOWANCE + 1`
   live sleeper processes under the invoking account (cleaned up in finally); the
   sandboxed command `sh -c "echo fork-ok | cat"` must return exit 0 with `fork-ok` on
   stdout. Red on main: `exit_code=2`, stderr `Cannot fork` (design.md §Measured
   evidence). Proof: the pytest run red on main, green after 3.3.
-- [ ] 2.2 Cap red test: add `TestProcessLimit::test_process_cap_holds_under_fork_flood`
+- [x] 2.2 Cap red test: add `TestProcessLimit::test_process_cap_holds_under_fork_flood`
   to the same file, same busy fixture. A sandboxed `python3` payload forks children
   that stay alive until the kernel refuses, prints the started count and the refusal
   errno, then waits for the children. Assert the count within
   `NPROC_ALLOWANCE ± CAP_DRIFT_MARGIN` (16, design.md D6) and refusal errno `EAGAIN`.
   Red on main: the first fork is refused, count 0. Proof: pytest red on main, green
   after 3.3.
-- [ ] 2.3 Refusal red tests: add
+- [x] 2.3 Refusal red tests: add
   `TestProcessLimit::test_unappliable_limit_refuses_before_exec` to the same file,
   covering both hard-limit cases in isolated child processes (the test process's own
   limits are never lowered): (A) hard at or below the account count — the measurement
@@ -51,7 +51,7 @@
   named, no `SandboxResult` returned, and a command-written marker file absent
   (nothing ran). Red on main: no refusal exists — an ordinary failed `SandboxResult`
   is returned. Proof: pytest red on main, green after 3.2.
-- [ ] 2.4 Search unit red tests: add `tests/unit/test_sandbox_process_limit.py`
+- [x] 2.4 Search unit red tests: add `tests/unit/test_sandbox_process_limit.py`
   exercising `search_process_count` with an injected probe: a fake count is recovered
   exactly; the probe budget and the time budget bound the search; a never-admitting
   probe reports the hard-limit cause; probes touch only the soft limit. Red on main:
