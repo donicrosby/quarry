@@ -173,6 +173,21 @@ def _stage_updates(body: str) -> list[str]:
     return stages
 
 
+async def _wait_for_stage(
+    handle: Any, expected: set[str], *, timeout_seconds: float = 120.0
+) -> str:
+    deadline = time.monotonic() + timeout_seconds
+    last_stage = ""
+    while time.monotonic() < deadline:
+        last_stage = str(await handle.query("get_stage"))
+        if last_stage in expected:
+            return last_stage
+        if last_stage in {"COMPLETED", "FAILED", "CANCELLED"}:
+            pytest.fail(f"workflow reached {last_stage} before stage {sorted(expected)}")
+        await asyncio.sleep(0.05)
+    pytest.fail(f"workflow never reached stage {sorted(expected)}; last stage {last_stage}")
+
+
 async def _cancel_and_settle(handle: Any) -> None:
     with suppress(Exception):
         await handle.cancel()
@@ -348,11 +363,13 @@ async def test_resume_cancel_reaches_the_resumed_run(
             assert response.status_code == 202
             recorded = await _wait_for_recorded_workflow_id(db_path, scan_id)
             assert recorded.startswith(f"{scan_id}-resume-")
-            await _wait_for_scan_status(db_path, scan_id, ScanStatus.RUNNING)
+            resumed_handle = temporal_client.get_workflow_handle(recorded)
+            # Cancel while a slow activity holds the HUNT stage, so the cancel
+            # lands on a run that is genuinely mid-work (not mid-activation).
+            await _wait_for_stage(resumed_handle, {"HUNT"})
             cancel = await client.post(f"/scans/{scan_id}/cancel")
             assert cancel.status_code == 202
             await _wait_for_scan_status(db_path, scan_id, ScanStatus.CANCELLED)
-            resumed_handle = temporal_client.get_workflow_handle(recorded)
             description = await resumed_handle.describe()
             assert description.status == WorkflowExecutionStatus.CANCELED
     finally:
@@ -430,6 +447,9 @@ async def test_old_scan_cancel_addresses_the_scan_id(
                 task_queue="quarry-control",
             )
             await _wait_for_scan_status(db_path, scan_id, ScanStatus.RUNNING)
+            # Cancel while a slow activity holds the HUNT stage, so the cancel
+            # lands on a run that is genuinely mid-work (not mid-activation).
+            await _wait_for_stage(handle, {"HUNT"})
             response = await client.post(f"/scans/{scan_id}/cancel")
             assert response.status_code == 202
             await _wait_for_scan_status(db_path, scan_id, ScanStatus.CANCELLED)
@@ -484,7 +504,7 @@ def _slow_recon_subsystem(
 
     if isinstance(assignment, dict):
         assignment = SubsystemAssignment.model_validate(assignment)
-    for index in range(1_000):
+    for index in range(500):
         with suppress(RuntimeError):
             activity.heartbeat(f"Slow recon subsystem {index}")
         if _activity_cancel_requested():
@@ -513,7 +533,7 @@ def _slow_hunt(
     kb_root_index_key: str | None = None,
     operator_brief_json: str | None = None,
 ) -> list[object]:
-    for index in range(1_000):
+    for index in range(3_000):
         with suppress(RuntimeError):
             activity.heartbeat(f"Slow hunt {index}")
         if _activity_cancel_requested():
