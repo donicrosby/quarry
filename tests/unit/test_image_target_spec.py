@@ -195,3 +195,26 @@ def test_a_scan_without_an_image_target_keeps_none(tmp_path: Path) -> None:
     repository = QuarryRepository(tmp_path / "quarry.db")
     repository.create_scan(_scan(None), _target())
     assert repository.load_scan("scan-image-1").image_target is None
+
+
+def test_a_url_target_and_an_image_target_coexist() -> None:
+    """The HTTP live tracks keep their URL; input runs use the image."""
+    request = StartScanRequest(
+        repo_path="/repo",
+        target_url="http://127.0.0.1:8000",
+        dynamic_validation_enabled=True,
+        image_target=_spec(),
+    )
+    assert request.target_url == "http://127.0.0.1:8000"
+    assert request.image_target is not None
+    assert request.image_target.image == "example/harness:latest"
+
+    resolved = resolve_image_target_spec(request.image_target, **_DEFAULTS)
+    workflow_input = RunScanInput(
+        repo_path=request.repo_path,
+        target_url=request.target_url,
+        dynamic_validation_enabled=request.dynamic_validation_enabled,
+        image_target=resolved,
+    )
+    assert workflow_input.target_url == "http://127.0.0.1:8000"
+    assert workflow_input.image_target is not None

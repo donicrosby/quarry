@@ -186,6 +186,9 @@ def test_the_latest_run_output_reaches_the_turn_inside_the_tags(tmp_path: Path) 
 
     user_text = client.requests[0].messages[1].content
     assert "RUN-MARKER-42" in user_text
+    # The prior run's exit code and classification ride in the same block.
+    assert '"exit_code":0' in user_text
+    assert '"classification":"clean"' in user_text
     # Exactly one canonical block: the stored wrapper was not nested.
     assert user_text.count("<target_content>") == 1
     assert user_text.count("</target_content>") == 1
