@@ -279,6 +279,68 @@ async def test_resume_scan_posts_resume_request(client_context: ClientTestContex
     assert scan_input.activity_max_attempts == load_quarry_config().retry.max_attempts
 
 
+async def test_start_scan_threads_budget_cap_and_operator_brief(
+    client_context: ClientTestContext,
+) -> None:
+    """The per-scan cap and the operator brief travel on the wire to the workflow."""
+    from quarry.schemas import BriefDocument
+
+    response = await client_context.client.start_scan(
+        repo_path="/tmp/example-repo",
+        benchmark=True,
+        budget_cap_usd=0.75,
+        operator_brief=[BriefDocument(name="description.txt", text="a crash in parse()")],
+    )
+
+    assert response["status"] == "RUNNING"
+    scan_input = client_context.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.budget_cap_usd == 0.75
+    assert scan_input.benchmark is True
+    assert [document.name for document in scan_input.operator_brief] == ["description.txt"]
+
+
+async def test_get_scan_proofs_and_usage_read_through_the_api(
+    client_context: ClientTestContext,
+) -> None:
+    from quarry.schemas import ArtifactKind, ArtifactRef, ProofArtifact, RedactionStatus
+
+    seed_scan_database(client_context.db_path)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    QuarryRepository(client_context.db_path).save_proof_artifact(
+        ProofArtifact(
+            id="proof-1",
+            scan_id="scan-1",
+            candidate_finding_id="candidate-1",
+            final_finding_id="final-1",
+            proof_type="crash_input",
+            description="the harness crashed",
+            evidence_refs=[
+                ArtifactRef(
+                    id="input-1",
+                    uri="file:///tmp/input",
+                    kind=ArtifactKind.TARGET_INPUT,
+                    content_type="application/octet-stream",
+                    sha256="b" * 64,
+                    size_bytes=4,
+                    redaction_status=RedactionStatus.NOT_REQUIRED,
+                    created_at=now,
+                )
+            ],
+            redaction_status=RedactionStatus.NOT_REQUIRED,
+            created_at=now,
+        )
+    )
+
+    proofs = await client_context.client.get_scan_proofs("scan-1")
+    usage = await client_context.client.get_scan_usage("scan-1")
+
+    assert [proof.id for proof in proofs] == ["proof-1"]
+    assert proofs[0].evidence_refs[0].sha256 == "b" * 64
+    assert usage["pricing"] == "unpriced"
+    assert usage["total_cost"] is None
+
+
 async def test_get_findings_returns_finding_models(client_context: ClientTestContext) -> None:
     seed_scan_database(client_context.db_path, include_findings=True)
 

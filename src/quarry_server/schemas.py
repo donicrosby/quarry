@@ -45,6 +45,8 @@ class StartScanRequest(BaseModel):
     # workflow id `quarry-test-{label}-{scan id}`; ignored unless `benchmark` is
     # true, and a missing or unusable label falls back to `quarry-test-{scan id}`.
     benchmark_label: str | None = None
+    budget_cap_usd: float | None = Field(default=None, ge=0)
+
     # Optional client-provided context-injector allowlist. When non-None the
     # server uses it as the scan's active plugin list, overriding quarry.toml
     # scan_defaults.plugins_active; None falls back to the toml default

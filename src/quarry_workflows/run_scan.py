@@ -1794,6 +1794,12 @@ class RunScanWorkflow:
         rendered_report = _render_report_output_from_activity(rendered_report_payload)
 
         report_ref = ArtifactRef.model_validate_json(rendered_report.report_ref_json)
+        for proof_artifact in proof_artifacts:
+            await _persist_scan_state(
+                scan_input.db_path,
+                "save_proof_artifact",
+                {"artifact": _model_json_dict(proof_artifact)},
+            )
         await _persist_scan_state(
             scan_input.db_path,
             "save_artifact_ref",

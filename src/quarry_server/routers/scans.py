@@ -27,6 +27,7 @@ from quarry.schemas import (
     FinalFinding,
     IntegrationRun,
     ModelPanelEntry,
+    ProofArtifact,
     ResolvedImageTargetSpec,
     Scan,
     ScanStatus,
@@ -157,7 +158,11 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
                 if quarry_config.credibility is not None
                 else None
             ),
-            budget_cap_usd=quarry_config.budget.max_cost_per_scan_usd,
+            budget_cap_usd=(
+                body.budget_cap_usd
+                if body.budget_cap_usd is not None
+                else quarry_config.budget.max_cost_per_scan_usd
+            ),
             hunt_max_iterations=quarry_config.scan_defaults.hunt_max_iterations,
             hunt_max_concurrent=quarry_config.scan_defaults.hunt_max_concurrent,
             validate_max_concurrent=quarry_config.scan_defaults.validate_max_concurrent,
@@ -257,6 +262,7 @@ async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
                 if quarry_config.credibility is not None
                 else None
             ),
+            budget_cap_usd=scan.budget_cap_usd,
         ),
         id=resumed_workflow_id,
         task_queue=settings.task_queue,
@@ -394,6 +400,31 @@ async def get_findings(
         "candidate_findings": repository.load_candidate_findings(scan_id),
         "final_findings": repository.load_final_findings(scan_id),
     }
+
+
+@router.get("/{scan_id}/proofs")
+async def get_proofs(scan_id: str, request: Request) -> list[ProofArtifact]:
+    repository = _repository_from_request(request)
+    _load_existing_scan(repository, scan_id)
+    return repository.load_proof_artifacts(scan_id)
+
+
+@router.get("/{scan_id}/usage")
+async def get_usage(scan_id: str, request: Request) -> dict[str, object]:
+    from quarry_activities.reporting import summarize_model_cost
+
+    repository = _repository_from_request(request)
+    _load_existing_scan(repository, scan_id)
+    invocations = repository.load_model_invocations(scan_id)
+    summary = summarize_model_cost(invocations)
+    priced_calls = sum(1 for invocation in invocations if invocation.estimated_cost is not None)
+    if not priced_calls:
+        pricing = "unpriced"
+    elif priced_calls == len(invocations):
+        pricing = "priced"
+    else:
+        pricing = "mixed"
+    return {**summary, "pricing": pricing}
 
 
 @router.get("/{scan_id}/integrations")

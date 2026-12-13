@@ -15,9 +15,14 @@ from httpx import ASGITransport, AsyncClient
 from quarry.config import QuarrySettings
 from quarry.panel_config import load_quarry_config
 from quarry.schemas import (
+    ArtifactKind,
+    ArtifactRef,
     CandidateFinding,
     FinalFinding,
     ImageTargetSpec,
+    ModelInvocation,
+    ProofArtifact,
+    RedactionStatus,
     Scan,
     ScanStatus,
     Severity,
@@ -116,6 +121,87 @@ async def test_start_scan_starts_temporal_workflow(scan_api: ScanApiTestContext)
     assert scan_input.db_path == str(scan_api.db_path)
     # panel_entries is populated by the router from the resolved panel config
     assert isinstance(scan_input.panel_entries, list)
+
+
+async def test_start_scan_budget_override_is_passed_to_workflow(
+    scan_api: ScanApiTestContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = load_quarry_config()
+    monkeypatch.setattr("quarry_server.routers.scans.load_quarry_config", lambda: configured)
+
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "budget_cap_usd": 0.25},
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.budget_cap_usd == 0.25
+
+
+async def test_start_scan_absent_budget_keeps_the_configured_default(
+    scan_api: ScanApiTestContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = load_quarry_config()
+    monkeypatch.setattr(
+        "quarry_server.routers.scans.load_quarry_config",
+        lambda: configured.model_copy(
+            update={"budget": configured.budget.model_copy(update={"max_cost_per_scan_usd": 1.75})}
+        ),
+    )
+
+    response = await scan_api.client.post("/scans", json={"repo_path": "/tmp/example-repo"})
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.budget_cap_usd == 1.75
+
+
+async def test_start_scan_negative_budget_is_rejected_before_workflow(
+    scan_api: ScanApiTestContext,
+) -> None:
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "budget_cap_usd": -0.01},
+    )
+
+    assert response.status_code == 422
+    assert "budget_cap_usd" in response.text
+    assert scan_api.temporal_client.started_workflows == []
+
+
+async def test_resume_scan_restores_recorded_budget_cap(
+    scan_api: ScanApiTestContext,
+) -> None:
+    now = datetime.now(UTC)
+    repository = QuarryRepository(scan_api.db_path)
+    target = Target(
+        id="target-budget",
+        workspace_id="local",
+        repo_path="/tmp/example-repo",
+        created_at=now,
+    )
+    scan = Scan(
+        id="scan-budget-resume",
+        workspace_id="local",
+        target_id=target.id,
+        requested_by="local-user",
+        profile=local_scan_profile(),
+        status=ScanStatus.FAILED,
+        budget_cap_usd=0.25,
+        metadata={"repo_path": target.repo_path},
+        created_at=now,
+    )
+    repository.create_scan(scan, target)
+
+    response = await scan_api.client.post(f"/scans/{scan.id}/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.budget_cap_usd == 0.25
 
 
 async def test_start_scan_survives_directory_shaped_config_candidate(
@@ -463,6 +549,118 @@ async def test_get_findings_returns_404_for_unknown_scan(scan_api: ScanApiTestCo
     response = await scan_api.client.get("/scans/missing/findings")
 
     assert response.status_code == 404
+
+
+async def test_scan_usage_reports_priced_unpriced_and_mixed(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+    repository = QuarryRepository(scan_api.db_path)
+    now = datetime.now(UTC)
+    for invocation_id, cost in (("priced", 0.25), ("unpriced", None)):
+        repository.save_model_invocation(
+            ModelInvocation(
+                id=invocation_id,
+                scan_id="scan-1",
+                workspace_id="local",
+                task_name="test",
+                role="hunt",
+                provider="mock",
+                model="mock/model",
+                token_input=10,
+                token_output=5,
+                estimated_cost=cost,
+                created_at=now,
+            )
+        )
+
+    response = await scan_api.client.get("/scans/scan-1/usage")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "calls": 2,
+        "total_input_tokens": 20,
+        "total_output_tokens": 10,
+        "total_cost": 0.25,
+        "pricing": "mixed",
+        "rows": [
+            {
+                "role": "hunt",
+                "model": "mock/model",
+                "calls": 2,
+                "input": 20,
+                "output": 10,
+                "cost": 0.25,
+                "priced": True,
+            }
+        ],
+    }
+
+
+async def test_scan_usage_marks_empty_invocations_unpriced(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+
+    response = await scan_api.client.get("/scans/scan-1/usage")
+
+    assert response.status_code == 200
+    assert response.json()["total_cost"] is None
+    assert response.json()["pricing"] == "unpriced"
+
+
+async def test_scan_usage_unknown_scan_is_not_found(scan_api: ScanApiTestContext) -> None:
+    response = await scan_api.client.get("/scans/missing/usage")
+
+    assert response.status_code == 404
+
+
+async def test_scan_proofs_persist_and_delete_with_scan(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+    repository = QuarryRepository(scan_api.db_path)
+    now = datetime.now(UTC)
+    ref = ArtifactRef(
+        id="input-1",
+        uri="file:///tmp/input",
+        kind=ArtifactKind.TARGET_INPUT,
+        content_type="application/octet-stream",
+        sha256="a" * 64,
+        size_bytes=5,
+        redaction_status=RedactionStatus.NOT_REQUIRED,
+        created_at=now,
+    )
+    proof = ProofArtifact(
+        id="proof-1",
+        scan_id="scan-1",
+        candidate_finding_id="candidate-1",
+        final_finding_id="final-1",
+        proof_type="crash_input",
+        description="crashed",
+        evidence_refs=[ref],
+        redaction_status=RedactionStatus.NOT_REQUIRED,
+        created_at=now,
+    )
+    repository.save_proof_artifact(proof)
+
+    response = await scan_api.client.get("/scans/scan-1/proofs")
+
+    assert response.status_code == 200
+    assert response.json()[0]["id"] == "proof-1"
+    assert response.json()[0]["evidence_refs"][0]["sha256"] == "a" * 64
+    # A fresh repository over the same database is a post-restart read: the proof
+    # row is durable scan state, not workflow memory.
+    restarted = QuarryRepository(scan_api.db_path).load_proof_artifacts("scan-1")
+    assert [proof.id for proof in restarted] == ["proof-1"]
+    assert restarted[0].evidence_refs[0].sha256 == "a" * 64
+    repository.delete_scan("scan-1")
+    assert repository.load_proof_artifacts("scan-1") == []
+
+
+async def test_scan_proofs_empty_and_unknown(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+
+    empty_response = await scan_api.client.get("/scans/scan-1/proofs")
+    missing_response = await scan_api.client.get("/scans/missing/proofs")
+
+    assert empty_response.status_code == 200
+    assert empty_response.json() == []
+    assert missing_response.status_code == 404
 
 
 def seed_scan_database(
