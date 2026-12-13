@@ -1058,6 +1058,39 @@ class ScanSummary(BaseModel):
     error: str | None = None
 
 
+class AgentFeedAgent(BaseModel):
+    """One persisted agent log available for a scan."""
+
+    role: str
+    instance_id: str
+    record_count: int
+    state: Literal["running", "finished", "stopped"]
+    iteration_count: int
+
+
+class AgentFeedRow(BaseModel):
+    """A bounded view of one line or update in an agent log."""
+
+    seq: int
+    updated_seq: int | None = None
+    kind: Literal["reasoning", "tool_call", "stop"]
+    reasoning_text: str | None = None
+    tool_name: str | None = None
+    inputs_preview: str | None = None
+    output: str | None = None
+    status: Literal["running", "ok", "failed"] | None = None
+    stop_reason: str | None = None
+    reasoning_summary: str | None = None
+
+
+class AgentFeedPage(BaseModel):
+    """A bounded page of projected agent activity."""
+
+    rows: list[AgentFeedRow]
+    next_seq: int
+    skipped: int
+
+
 class JudgementVerdict(StrEnum):
     """Vocabulary of an ``EnsembleJudgement`` verdict (MDASH, design D3).
 
