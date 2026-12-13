@@ -84,6 +84,10 @@ from quarry.schemas import ResolvedEgressPolicy, SandboxExecSpec
 # ---------------------------------------------------------------------------
 
 
+class SandboxEngineError(RuntimeError):
+    """Raised when the container engine rejects a sandbox run before start."""
+
+
 class ToolSecurityError(Exception):
     """Raised when a sandbox request violates a security boundary.
 
@@ -541,6 +545,12 @@ EGRESS_NETWORK_PREFIX = "quarry-egress-"
 #: out of a cap entirely.
 DEFAULT_MEMORY_LIMIT: str = "2g"
 
+#: Per-container process headroom: 32 times the largest measured honest task tree.
+DEFAULT_PIDS_LIMIT: int = 256
+
+#: Writable, executable temporary filesystem kept on the read-only container root.
+DEFAULT_TMPFS_OPTIONS: str = "rw,nosuid,nodev,exec,size=256m"
+
 
 def egress_network_name(egress_policy: ResolvedEgressPolicy | None) -> str | None:
     """Return the restricted network name for *egress_policy*, or None.
@@ -615,6 +625,20 @@ def _kill_container(container_name: str) -> None:
         )
 
 
+def _widen_workdir_permissions(work_dir: Path) -> None:
+    """Grant the container's uid 0 DAC access to this fresh per-run tree."""
+    for path in (work_dir, *work_dir.rglob("*")):
+        mode = path.stat().st_mode
+        permissions = mode & 0o777
+        if path.is_dir():
+            permissions |= 0o777
+        else:
+            permissions |= 0o666
+            if mode & 0o111:
+                permissions |= 0o111
+        os.chmod(path, permissions)
+
+
 class ContainerSandbox:
     """Tier-2 sandbox: one throwaway container per invocation (Docker/Podman).
 
@@ -624,6 +648,9 @@ class ContainerSandbox:
     Each ``run()`` call:
       1. Stages ``input_files`` into *work_dir*.
       2. Builds a ``docker run --rm`` command with:
+         - a per-container process cap (see :data:`DEFAULT_PIDS_LIMIT`);
+         - a read-only root with a writable, exec-capable ``/tmp`` tmpfs;
+         - an empty capability set and ``no-new-privileges`` by default;
          - ``--network none`` when the egress policy is empty (no egress);
          - otherwise ``--network <restricted>``: a dedicated **internal** Docker
            network carrying only the policy's destination services.  An internal
@@ -650,9 +677,9 @@ class ContainerSandbox:
 
     Known residual (accepted): the restricted network is content-addressed per
     policy, so concurrent sandboxes with the *same* pinned ip-union share one
-    bridge and can see each other's L2 traffic.  Containers also keep Docker's
-    default caps (incl. ``NET_RAW``) because ping-based proof payloads need raw
-    sockets.  Reuse is deliberate — a per-run network would diverge from the
+    bridge and can see each other's L2 traffic.  The container filesystem is
+    read-only with an empty capability set; datagram ICMP needs no raw socket.
+    Reuse is deliberate — a per-run network would diverge from the
     reviewed spec's reuse intent and break the live fixture that pre-creates the
     content-addressed network.  See impl-review F2 (t_987a8d13).
     """
@@ -660,14 +687,30 @@ class ContainerSandbox:
     # Default runtime image — minimal, no build toolchain.
     DEFAULT_IMAGE: str = "python:3.12-slim"
 
-    def __init__(self, image: str = DEFAULT_IMAGE, *, memory_limit: str | None = None) -> None:
-        """Configure the sandbox image and container memory cap.
+    def __init__(
+        self,
+        image: str = DEFAULT_IMAGE,
+        *,
+        memory_limit: str | None = None,
+        pids_limit: int | None = None,
+        read_only: bool = True,
+        drop_capabilities: bool = True,
+        no_new_privileges: bool = True,
+    ) -> None:
+        """Configure the image, resource caps, and kernel-enforced walls.
 
-        *memory_limit* is a Docker ``--memory`` value (e.g. ``"2g"``).  ``None``
-        uses :data:`DEFAULT_MEMORY_LIMIT`; pass ``""`` to run without a cap.
+        ``pids_limit=None`` uses :data:`DEFAULT_PIDS_LIMIT`; ``0`` disables that
+        cap and negative values are refused. Each boolean disables only its
+        corresponding wall. ``memory_limit`` retains its existing semantics.
         """
+        if pids_limit is not None and pids_limit < 0:
+            raise ValueError("pids_limit must be non-negative")
         self._image = image
         self._memory_limit = DEFAULT_MEMORY_LIMIT if memory_limit is None else memory_limit
+        self._pids_limit = DEFAULT_PIDS_LIMIT if pids_limit is None else pids_limit
+        self._read_only = read_only
+        self._drop_capabilities = drop_capabilities
+        self._no_new_privileges = no_new_privileges
 
     def run(
         self,
@@ -692,6 +735,9 @@ class ContainerSandbox:
 
         # Unique name so we can force-kill on timeout without ambiguity.
         container_name = f"quarry-prove-{uuid.uuid4().hex[:12]}"
+        # The work tree is fresh per run. DAC must permit the rootless capability
+        # set inside the container to create files and modify staged inputs.
+        _widen_workdir_permissions(work_dir)
         docker_cmd = self._build_docker_cmd(
             spec=spec,
             work_dir=work_dir,
@@ -713,6 +759,9 @@ class ContainerSandbox:
                 text=True,
                 timeout=timeout,
             )
+            # Each engine flag refusal is a pre-start failure, not a target result.
+            if proc.returncode == 125:
+                raise SandboxEngineError(_cap_bytes(proc.stderr, MAX_OUTPUT_BYTES))
             stdout = proc.stdout
             stderr = proc.stderr
             exit_code = proc.returncode
@@ -801,12 +850,18 @@ class ContainerSandbox:
     ) -> list[str]:
         cmd = ["docker", "run", "--rm", "--name", container_name]
 
-        # While a canary is active the sandbox must not be able to raw-craft a
-        # spoofed source IP toward the canary (the source-IP filter is the
-        # containment invariant, so spoofing it would forge corroboration).
-        # Ping-based proofs without a canary keep their raw sockets.
+        # The capability set stays empty for every run. The canary drops remain
+        # explicit as a regression guard if that policy changes later.
+        if self._drop_capabilities:
+            cmd += ["--cap-drop", "ALL"]
         if canary_active:
             cmd += ["--cap-drop", "NET_RAW", "--cap-drop", "NET_ADMIN"]
+        if self._pids_limit:
+            cmd += ["--pids-limit", str(self._pids_limit)]
+        if self._read_only:
+            cmd += ["--read-only", "--tmpfs", f"/tmp:{DEFAULT_TMPFS_OPTIONS}"]
+        if self._no_new_privileges:
+            cmd += ["--security-opt", "no-new-privileges"]
         # Container memory cap.  --memory-swap is pinned equal to --memory so the
         # container cannot exceed the cap via swap; a runaway browser/JS process
         # is OOM-killed instead of starving the worker host.  Omitted when the

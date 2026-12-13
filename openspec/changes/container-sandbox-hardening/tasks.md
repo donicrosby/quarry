@@ -8,10 +8,10 @@
 
 ## 2. Build the walls
 
-- [ ] 2.1 Add `DEFAULT_PIDS_LIMIT = 256`, the tmpfs option constant (`rw,nosuid,nodev,exec,size=256m`), and the constructor values `pids_limit`, `read_only`, `drop_capabilities`, `no_new_privileges` with validation (a negative `pids_limit` is refused) — proof: new unit tests in `tests/unit/test_container_sandbox.py` pin the default argv (all four walls present) and each opt-out (only its own wall absent), mirroring the memory-cap test class.
-- [ ] 2.2 `_build_docker_cmd` emits the walls; the canary drops still apply when `drop_capabilities=False`; `run` widens the work-dir tree `a+rwX` before the docker command — proof: the argv unit tests plus the live work-dir test (4.4); the widening is asserted on a worker-owned `tmp_path`.
-- [ ] 2.3 Add `SandboxEngineError`; `run` raises it on engine exit 125 carrying the engine's stderr, with no fallback and no second attempt — proof: a mocked-125 unit test (raises with the engine text, exactly one subprocess call) and the live injected-flag test (3.7).
-- [ ] 2.4 Replace the two stale unit tests (`test_canary_active_drops_net_raw_and_net_admin`, `test_no_canary_keeps_raw_sockets`) with empty-set assertions (canary run: `--cap-drop ALL`; default run: no capability added) — proof: the named tests pass and the old raw-socket rationale is gone from the file.
+- [x] 2.1 Add `DEFAULT_PIDS_LIMIT = 256`, the tmpfs option constant (`rw,nosuid,nodev,exec,size=256m`), and the constructor values `pids_limit`, `read_only`, `drop_capabilities`, `no_new_privileges` with validation (a negative `pids_limit` is refused) — proof: new unit tests in `tests/unit/test_container_sandbox.py` pin the default argv (all four walls present) and each opt-out (only its own wall absent), mirroring the memory-cap test class.
+- [x] 2.2 `_build_docker_cmd` emits the walls; the canary drops still apply when `drop_capabilities=False`; `run` widens the work-dir tree `a+rwX` before the docker command — proof: the argv unit tests plus the live work-dir test (4.4); the widening is asserted on a worker-owned `tmp_path`.
+- [x] 2.3 Add `SandboxEngineError`; `run` raises it on engine exit 125 carrying the engine's stderr, with no fallback and no second attempt — proof: a mocked-125 unit test (raises with the engine text, exactly one subprocess call) and the live injected-flag test (3.7).
+- [x] 2.4 Replace the two stale unit tests (`test_canary_active_drops_net_raw_and_net_admin`, `test_no_canary_keeps_raw_sockets`) with empty-set assertions (canary run: `--cap-drop ALL`; default run: no capability added) — proof: the named tests pass and the old raw-socket rationale is gone from the file.
 
 ## 3. Red proofs — each its own task, each run on a real engine
 
