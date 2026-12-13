@@ -85,7 +85,7 @@
   assertion (no ignore; any exception filter targeted, with its upstream-issue
   comment), the workflow classification check, the subprocess behavioral proof
   (design.md D7). Proof: 2.1–2.4 green; the file green in the full suite.
-- [ ] 3.6 Fix at source every other first-party warning the full-suite census
+- [x] 3.6 Fix at source every other first-party warning the full-suite census
   surfaces (the guard hid during-test warnings from summary censuses; the run
   under the policy enumerates them). Proof: the census list closed, each fix
   named; no ignore added.
