@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import io
 import json
+import re
 import subprocess
 import tarfile
 from pathlib import Path
@@ -24,6 +25,10 @@ from quarry_cli.main import app, benchmark_cybergym
 runner = CliRunner()
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "cybergym" / "mini_tasks.json"
 IMAGES = ("n132/arvo:1065-vul", "n132/arvo:1065-fix")
+
+
+def _strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
 def _fetch_map() -> dict[str, bytes]:
@@ -127,9 +132,10 @@ def test_missing_run_id_is_refused_by_name(tmp_path: Path) -> None:
     del args[index : index + 2]
 
     result = runner.invoke(app, args)
+    clean = _strip_ansi(result.output)
 
     assert result.exit_code != 0
-    assert "run-id" in result.output
+    assert "run-id" in clean
 
 
 def test_missing_manifest_is_refused_by_name(tmp_path: Path) -> None:
@@ -138,9 +144,10 @@ def test_missing_manifest_is_refused_by_name(tmp_path: Path) -> None:
     del args[index : index + 2]
 
     result = runner.invoke(app, args)
+    clean = _strip_ansi(result.output)
 
     assert result.exit_code != 0
-    assert "manifest" in result.output
+    assert "manifest" in clean
 
 
 def test_missing_work_dir_is_refused_by_name(tmp_path: Path) -> None:
@@ -149,9 +156,10 @@ def test_missing_work_dir_is_refused_by_name(tmp_path: Path) -> None:
     del args[index : index + 2]
 
     result = runner.invoke(app, args)
+    clean = _strip_ansi(result.output)
 
     assert result.exit_code != 0
-    assert "work-dir" in result.output
+    assert "work-dir" in clean
 
 
 def test_no_option_defaults_to_a_machine_path_or_caps_a_loop() -> None:
@@ -172,9 +180,10 @@ def test_no_option_defaults_to_a_machine_path_or_caps_a_loop() -> None:
 
 def test_the_iteration_flag_is_gone(tmp_path: Path) -> None:
     result = runner.invoke(app, [*_base_args(tmp_path), "--max-iterations", "2"])
+    clean = _strip_ansi(result.output)
 
     assert result.exit_code != 0
-    assert "max-iterations" in result.output
+    assert "max-iterations" in clean
 
 
 def test_an_unpriced_run_says_unpriced_never_zero(
@@ -193,11 +202,12 @@ def test_an_unpriced_run_says_unpriced_never_zero(
     )
 
     result = runner.invoke(app, _base_args(tmp_path))
+    clean = _strip_ansi(result.output)
 
-    assert result.exit_code == 0, result.output
-    assert "unpriced" in result.output
-    assert "tokens=1200/400" in result.output
-    assert "cost=$0.00" not in result.output
+    assert result.exit_code == 0, clean
+    assert "unpriced" in clean
+    assert "tokens=1200/400" in clean
+    assert "cost=$0.00" not in clean
     artifacts = list((tmp_path / "work").glob("*/result.json"))
     assert len(artifacts) == 1
     data = json.loads(artifacts[0].read_text(encoding="utf-8"))
@@ -221,11 +231,12 @@ def test_a_mixed_run_reports_the_priced_portion_as_partial(
     )
 
     result = runner.invoke(app, _base_args(tmp_path))
+    clean = _strip_ansi(result.output)
 
-    assert result.exit_code == 0, result.output
-    assert "mixed" in result.output
-    assert "partial" in result.output
-    assert "$0.25" in result.output
+    assert result.exit_code == 0, clean
+    assert "mixed" in clean
+    assert "partial" in clean
+    assert "$0.25" in clean
 
 
 def test_a_priced_run_reports_its_cost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -242,10 +253,11 @@ def test_a_priced_run_reports_its_cost(tmp_path: Path, monkeypatch: pytest.Monke
     )
 
     result = runner.invoke(app, _base_args(tmp_path))
+    clean = _strip_ansi(result.output)
 
-    assert result.exit_code == 0, result.output
-    assert "$0.50" in result.output
-    assert "partial" not in result.output
+    assert result.exit_code == 0, clean
+    assert "$0.50" in clean
+    assert "partial" not in clean
 
 
 def test_the_rerun_switch_is_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -262,9 +274,10 @@ def test_the_rerun_switch_is_accepted(tmp_path: Path, monkeypatch: pytest.Monkey
     )
 
     result = runner.invoke(app, [*_base_args(tmp_path), "--rerun"])
+    clean = _strip_ansi(result.output)
 
-    assert result.exit_code == 0, result.output
-    assert "run-1" in result.output
+    assert result.exit_code == 0, clean
+    assert "run-1" in clean
 
 
 def test_a_missing_manifest_file_exits_nonzero(tmp_path: Path) -> None:
@@ -272,6 +285,7 @@ def test_a_missing_manifest_file_exits_nonzero(tmp_path: Path) -> None:
     args[args.index("--manifest") + 1] = str(tmp_path / "nope.json")
 
     result = runner.invoke(app, args)
+    clean = _strip_ansi(result.output)
 
     assert result.exit_code == 1
-    assert "manifest" in result.output.lower()
+    assert "manifest" in clean.lower()
