@@ -17,6 +17,7 @@ from quarry.schemas import (
     Scan,
     ScanStatus,
     Target,
+    WorkflowEvent,
     local_scan_profile,
 )
 from quarry_artifacts.local import LocalArtifactStore
@@ -60,11 +61,13 @@ async def agent_feed_context(tmp_path: Path) -> AsyncGenerator[tuple[QuarryClien
         await client.aclose()
 
 
-def _record(event: str, *, iteration: int = 1, **fields: object) -> bytes:
+def _record(
+    event: str, *, iteration: int = 1, instance_id: str = "hunt-1", **fields: object
+) -> bytes:
     typed_fields = cast("dict[str, Any]", fields)
     return (
         AgentLogEvent(
-            instance_id="hunt-1",
+            instance_id=instance_id,
             timestamp=datetime(2026, 1, 1, tzinfo=UTC),
             event=event,  # type: ignore[arg-type]
             iteration=iteration,
@@ -76,9 +79,15 @@ def _record(event: str, *, iteration: int = 1, **fields: object) -> bytes:
     )
 
 
-def _append(artifact_root: Path, data: bytes) -> None:
+def _append(
+    artifact_root: Path,
+    data: bytes,
+    *,
+    role: str = "hunt",
+    instance_id: str = "hunt-1",
+) -> None:
     LocalArtifactStore(artifact_root).append_bytes(
-        agent_log_key("scan-1", "hunt", "hunt-1"),
+        agent_log_key("scan-1", role, instance_id),
         data,
         kind="agent_log",  # type: ignore[arg-type]
         content_type="application/x-ndjson",
@@ -327,3 +336,88 @@ async def test_agent_feed_stream_yields_rows_and_remembers_frame_sequence(
 
     assert [(row.seq, row.kind) for row in rows] == [(1, "tool_call"), (3, "stop")]
     assert client.last_agent_feed_seq == 3
+
+
+async def test_agent_feed_page_attaches_action_reasoning_stored_the_way_the_loop_writes_it(
+    agent_feed_context: tuple[QuarryClient, Path, Path],
+) -> None:
+    client, artifact_root, db_path = agent_feed_context
+    _append(
+        artifact_root,
+        _record(
+            "tool_call",
+            instance_id="recon-1",
+            tool_name="grep",
+            inputs={"pattern": "handler", "path": "app.py"},
+        ),
+        role="recon",
+        instance_id="recon-1",
+    )
+    repository = QuarryRepository(db_path)
+    repository.append_event(
+        WorkflowEvent(
+            id="action-event-1",
+            scan_id="scan-1",
+            workspace_id="local",
+            event_type="agent.action_proposed",
+            payload={
+                "agent_kind": "recon",
+                "iteration": "1",
+                "tool_name": "grep",
+                "reasoning_summary": "The request handler in app.py:1 maps the query input",
+                "scrubber_hits": 0,
+                "check_result": {"passed": True, "failed_checks": []},
+                "reasoning_retries": 0,
+            },
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+    )
+
+    page = await client.get_agent_feed_page("scan-1", "recon", "recon-1", after_seq=0)
+
+    assert [(row.kind, row.tool_name, row.reasoning_summary) for row in page.rows] == [
+        ("tool_call", "grep", "The request handler in app.py:1 maps the query input")
+    ]
+
+
+async def test_agent_feed_page_leaves_action_reasoning_empty_without_events(
+    agent_feed_context: tuple[QuarryClient, Path, Path],
+) -> None:
+    client, artifact_root, _db_path = agent_feed_context
+    _append(artifact_root, _record("tool_call", tool_name="grep", inputs={"pattern": "q"}))
+
+    page = await client.get_agent_feed_page("scan-1", "hunt", "hunt-1", after_seq=0)
+
+    assert [row.reasoning_summary for row in page.rows] == [None]
+
+
+async def test_agent_feed_serves_the_same_rows_on_page_stream_and_finished_replay(
+    agent_feed_context: tuple[QuarryClient, Path, Path],
+) -> None:
+    client, artifact_root, db_path = agent_feed_context
+    _append(artifact_root, _record("model_call", reasoning_text="Check the handler"))
+    _append(
+        artifact_root,
+        _record(
+            "tool_call",
+            tool_name="grep",
+            inputs={"pattern": "q"},
+            tool_call_id="call-1",
+        ),
+    )
+    _append(
+        artifact_root,
+        _record("tool_result", output="app.py:1:def handler", tool_call_id="call-1", ok=True),
+    )
+    _append(artifact_root, _record("stop", stop_reason="final_answer", iterations_used=1))
+
+    page = await client.get_agent_feed_page("scan-1", "hunt", "hunt-1", after_seq=0)
+    streamed = [
+        row async for row in client.stream_agent_feed("scan-1", "hunt", "hunt-1", after_seq=0)
+    ]
+    QuarryRepository(db_path).update_scan_status("scan-1", ScanStatus.COMPLETED)
+    replayed = [
+        row async for row in client.stream_agent_feed("scan-1", "hunt", "hunt-1", after_seq=0)
+    ]
+
+    assert page.rows == streamed == replayed
