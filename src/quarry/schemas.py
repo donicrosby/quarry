@@ -2029,6 +2029,7 @@ class AgentStep(BaseModel):
     agent_kind: Literal[
         "orchestrator",
         "subsystem",
+        "recon",
         "synthesis",
         "hunt",
         "validate",

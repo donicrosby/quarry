@@ -163,7 +163,7 @@ def _recon_subsystem_impl(
     result = run_agent_loop(
         client=client,
         role="recon",
-        agent_kind="subsystem",
+        agent_kind="recon",
         system_prompt=system_prompt_body,
         initial_user_message=initial_message,
         runner=runner,
