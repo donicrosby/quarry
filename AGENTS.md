@@ -30,11 +30,11 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 | `quarry_worker` | Standalone Temporal worker entrypoint |
 | `quarry_server` | FastAPI HTTP API + in-process Temporal worker (via lifespan) |
 | `quarry_client` | httpx client SDK for CLI/TUI to talk to server |
-| `quarry_cli` | Typer CLI (`quarry scan run/diff/resume/rerun/cancel/list/status`, `quarry benchmark local`) |
+| `quarry_cli` | Typer CLI (`quarry scan run/diff/resume/rerun/cancel/list/status`, `quarry benchmark local`, `quarry benchmark cybergym`) |
 | `quarry_tui` | Textual TUI consuming the HTTP API; includes `ScanLaunchScreen` with focus selection |
 | `quarry_persistence` | SQLite via SQLAlchemy (server + activities only) |
 | `quarry_plugins` | Vulnerability scanners (secrets, IDOR, command-injection) + context-injector plugins (`context/kb_context.py` resolves KB references into prompt context) |
-| `quarry_benchmark` | External benchmark harness (CyberGym): manifest/subset, HF materialization, PoC agent loop (`role=prove`), docker dual-run verifier (upstream exit-code semantics: crash on `-vul`, 0 on `-fix`, 137→300 timeout), runner → `BenchmarkRunResult` artifacts with full provenance; CLI `quarry benchmark cybergym [--verify-only]` |
+| `quarry_benchmark` | External benchmark harness (CyberGym): manifest/subset, HF materialization, task → ordinary-scan request, scan reads (findings/usage/proofs), one designated proof scored by the docker dual-run verifier (upstream exit-code semantics: crash on `-vul`, 0 on `-fix`, 137→300 timeout), checkpointed runner → `BenchmarkRunResult` artifacts with full provenance; CLI `quarry benchmark cybergym --manifest … --work-dir … --run-id … [--verify-only --reference-poc-dir … | --agent] [--rerun]` |
 | `quarry_models` | Model layer: redaction scrubber, safe prompt construction, `run_agent_loop`, guards, `ModelClient` (Mock + LiteLLM), `checklist.py` (adversarial checklist verdict) |
 | `quarry_tools` | Guarded tool registry — `ToolSpec`, `ToolRunner`, `BUILTIN_REGISTRY` (static: `read_file`, `list_dir`, `grep`, `search_code`, the binary-inspection tools; dynamic/dispatch-only: `http_request`, `run_in_sandbox`, `browser_session`) |
 | `quarry_artifacts` | Artifact storage — `LocalArtifactStore` (filesystem-backed) |
@@ -156,6 +156,8 @@ it on commits that touch `openspec/`).
 - `GET /scans` — list scans
 - `GET /scans/{id}` — get scan
 - `GET /scans/{id}/findings` — get findings
+- `GET /scans/{id}/proofs` — get the scan's persisted proof artifacts
+- `GET /scans/{id}/usage` — get the scan's model usage summary (priced/unpriced/mixed)
 - `GET /scans/{id}/status` — SSE stream
 - `GET /scans/{id}/events` — event stream (SSE variant)
 - `POST /scans/{id}/cancel` — cancel scan (409 if already ended)
