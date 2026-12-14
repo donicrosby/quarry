@@ -24,24 +24,49 @@ class AgentFeedProjection:
     iteration_count: int
 
 
+def event_matches_instance(payload: dict[str, Any], instance_id: str) -> bool:
+    """Whether an action event may attach to the log written for ``instance_id``.
+
+    An event stamped with a different instance never attaches. Events stored before
+    the payload carried an instance id keep the legacy role + iteration match.
+    """
+    stored_instance = payload.get("instance_id")
+    return stored_instance is None or stored_instance == instance_id
+
+
 def project_agent_log(
     content: bytes,
     *,
     role: str,
+    instance_id: str | None = None,
     action_events: list[WorkflowEvent],
 ) -> AgentFeedProjection:
     """Project complete JSONL records into bounded, ordered display rows."""
-    events_by_iteration: dict[str, str] = {}
+    matched_by_iteration: dict[str, str] = {}
+    fallback_by_iteration: dict[str, str] = {}
     for event in action_events:
         if event.event_type != "agent.action_proposed":
             continue
         payload = event.payload
         if payload.get("agent_kind") != role:
             continue
+        if instance_id is not None and not event_matches_instance(payload, instance_id):
+            continue
         iteration = payload.get("iteration")
         summary = payload.get("reasoning_summary")
-        if isinstance(iteration, str) and isinstance(summary, str):
-            events_by_iteration[iteration] = summary
+        if not isinstance(iteration, str) or not isinstance(summary, str):
+            continue
+        if payload.get("instance_id") is None:
+            fallback_by_iteration[iteration] = summary
+        else:
+            matched_by_iteration[iteration] = summary
+    # An event naming the log's own instance beats an older-shape event for the
+    # same iteration; the role + iteration fallback fills only what no instance
+    # match covers, so a scan logged before the instance id still renders.
+    events_by_iteration: dict[str, str] = {
+        **fallback_by_iteration,
+        **matched_by_iteration,
+    }
 
     records: list[tuple[int, AgentLogEvent]] = []
     skipped = 0

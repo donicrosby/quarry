@@ -20,7 +20,12 @@ from quarry.schemas import (
 )
 from quarry_artifacts.local import LocalArtifactStore
 from quarry_persistence import QuarryRepository
-from quarry_server.agent_feed import AgentFeedProjection, project_agent_log, row_sequence
+from quarry_server.agent_feed import (
+    AgentFeedProjection,
+    event_matches_instance,
+    project_agent_log,
+    row_sequence,
+)
 
 router = APIRouter(prefix="/scans", tags=["agent-feed"])
 _TERMINAL_SCAN_STATUSES = {ScanStatus.COMPLETED, ScanStatus.FAILED, ScanStatus.CANCELLED}
@@ -45,7 +50,9 @@ async def list_scan_agents(scan_id: str, request: Request) -> list[AgentFeedAgen
             continue
         role = path.parent.name
         instance_id = path.stem
-        projection = project_agent_log(content.encode("utf-8"), role=role, action_events=[])
+        projection = project_agent_log(
+            content.encode("utf-8"), role=role, instance_id=instance_id, action_events=[]
+        )
         stop = next((row for row in reversed(projection.rows) if row.kind == "stop"), None)
         state: Literal["running", "finished", "stopped"] = "running"
         if stop is not None:
@@ -74,9 +81,12 @@ async def get_agent_feed(
     repository = _repository(request)
     scan = _load_scan(repository, scan_id)
     log_content = _load_agent_log(scan, role, instance_id)
-    action_events = _load_action_events(repository, scan_id)
+    action_events = _load_action_events(repository, scan_id, instance_id)
     projection = project_agent_log(
-        log_content.encode("utf-8"), role=role, action_events=action_events
+        log_content.encode("utf-8"),
+        role=role,
+        instance_id=instance_id,
+        action_events=action_events,
     )
 
     if "text/event-stream" in request.headers.get("accept", ""):
@@ -162,9 +172,12 @@ async def _agent_stream(
             return
         if latest_size > last_size:
             last_size = latest_size
-            action_events = _load_action_events(repository, scan.id) or action_events
+            action_events = _load_action_events(repository, scan.id, instance_id) or action_events
             projection = project_agent_log(
-                latest_content.encode("utf-8"), role=role, action_events=action_events
+                latest_content.encode("utf-8"),
+                role=role,
+                instance_id=instance_id,
+                action_events=action_events,
             )
             continue
         if current_scan.status in _TERMINAL_SCAN_STATUSES:
@@ -231,9 +244,12 @@ def _load_scan(repository: QuarryRepository, scan_id: str) -> Scan:
         raise HTTPException(status_code=404, detail="Scan not found") from exc
 
 
-def _load_action_events(repository: QuarryRepository, scan_id: str) -> list[WorkflowEvent]:
+def _load_action_events(
+    repository: QuarryRepository, scan_id: str, instance_id: str
+) -> list[WorkflowEvent]:
     return [
         event
         for event in repository.load_events(scan_id)
         if event.event_type == "agent.action_proposed"
+        and event_matches_instance(event.payload, instance_id)
     ]

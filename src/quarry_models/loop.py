@@ -839,20 +839,22 @@ def run_agent_loop(
                 scrub_result = scrub(first.reasoning.hypothesis)
                 accepted_reasoning_summary = scrub_result.text
                 # Emit action_proposed event (scrubbed reasoning only — no raw args).
+                # The payload names the instance of the log this loop writes under, so
+                # a feed serving that log attaches the hypothesis this loop proposed —
+                # never a sibling loop's that proposed in the same iteration.
                 if event_sink is not None:
-                    _try_emit(
-                        event_sink,
-                        "agent.action_proposed",
-                        {
-                            "agent_kind": agent_kind,
-                            "iteration": str(iteration),
-                            "tool_name": first.tool_name,
-                            "reasoning_summary": accepted_reasoning_summary,
-                            "scrubber_hits": scrub_result.hits,
-                            "check_result": {"passed": True, "failed_checks": []},
-                            "reasoning_retries": reasoning_retries,
-                        },
-                    )
+                    action_payload: dict[str, Any] = {
+                        "agent_kind": agent_kind,
+                        "iteration": str(iteration),
+                        "tool_name": first.tool_name,
+                        "reasoning_summary": accepted_reasoning_summary,
+                        "scrubber_hits": scrub_result.hits,
+                        "check_result": {"passed": True, "failed_checks": []},
+                        "reasoning_retries": reasoning_retries,
+                    }
+                    if _log_instance_id is not None:
+                        action_payload["instance_id"] = _log_instance_id
+                    _try_emit(event_sink, "agent.action_proposed", action_payload)
             break
         # ── End of reasoning re-prompt sub-loop ─────────────────────────────
 
