@@ -45,22 +45,31 @@
   and `QuarryClient.start_scan(benchmark_label=...)`. Proof: tests assert the field
   round-trips and the id carries the slug; a missing label falls back, never refuses.
 - [x] 3.8 The harness passes its label: `quarry benchmark local` sends
-  `benchmark_label="local"`. Proof: a test asserts the start request carries it and the
-  id is `quarry-test-local-{scan id}`.
+  `benchmark_label="local"`. Proof: a test asserts the start request carries the label;
+  the id's formation from a label is proven on the server path (a benchmark start's
+  handle is `quarry-test-{label}-{scan id}`).
 - [x] 3.9 Whole suites green: all of `tests/unit` and `tests/golden`, then all of
   `tests/integration` serially, on the build tip; counts recorded. Proof: the full-suite
   output.
 
 ## 4. Review
 
-- [ ] 4.1 Independent review of the spec passes.
-- [ ] 4.2 Independent review of the build passes.
+- [x] 4.1 Independent review of the spec passes.
+  Review record: the spec review requested one change (the design must state the
+  benchmark flag's second effect); an independent second review passed on the fixed tip.
+- [x] 4.2 Independent review of the build passes.
+  Review record: the build review passed on the build tip with nits only (one proof
+  sentence overstated, reworded above; a design-documented status window before a
+  labeled run's first persist; one load-sensitive timing test in an untouched file).
 
 ## 5. Landing
 
-- [ ] 5.1 Archive through the CLI: `validate readable-workflow-ids --strict`, then
+- [x] 5.1 Archive through the CLI: `validate readable-workflow-ids --strict`, then
   `archive readable-workflow-ids --yes` (clock pinned to UTC);
   `bash scripts/openspec-validate.sh` prints `openspec: OK`; each new requirement
   appears exactly once in its capability. Proof: the archive line and the gate output.
+  Landing record: strict validate clean; archived as `2026-12-14-readable-workflow-ids`
+  (two requirements added, one to each capability); the gate output is in the landing's
+  evidence.
 - [ ] 5.2 The instruction-file row named in design.md is applied under the approval
   flow for instruction files. Proof: the commit that adds the row, or a deviation note.
