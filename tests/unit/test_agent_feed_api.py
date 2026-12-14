@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator, MutableMapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -338,7 +338,7 @@ async def test_agent_feed_stream_yields_rows_and_remembers_frame_sequence(
     assert client.last_agent_feed_seq == 3
 
 
-async def test_agent_feed_page_attaches_action_reasoning_stored_the_way_the_loop_writes_it(
+async def test_agent_feed_page_attaches_events_stored_before_the_instance_id(
     agent_feed_context: tuple[QuarryClient, Path, Path],
 ) -> None:
     client, artifact_root, db_path = agent_feed_context
@@ -377,6 +377,137 @@ async def test_agent_feed_page_attaches_action_reasoning_stored_the_way_the_loop
 
     assert [(row.kind, row.tool_name, row.reasoning_summary) for row in page.rows] == [
         ("tool_call", "grep", "The request handler in app.py:1 maps the query input")
+    ]
+
+
+async def test_agent_feed_attaches_action_reasoning_to_its_own_instance_only(
+    agent_feed_context: tuple[QuarryClient, Path, Path],
+) -> None:
+    client, artifact_root, db_path = agent_feed_context
+    auth_summary = "AUTH-HYPOTHESIS: the login handler parses the query string"
+    net_summary = "NET-HYPOTHESIS: the socket layer routes by host header"
+    for instance_id in ("recon-auth", "recon-net"):
+        _append(
+            artifact_root,
+            _record(
+                "tool_call",
+                instance_id=instance_id,
+                tool_name="grep",
+                inputs={"pattern": "handler", "path": "app.py"},
+            ),
+            role="recon",
+            instance_id=instance_id,
+        )
+    _append(
+        artifact_root,
+        _record(
+            "tool_call",
+            instance_id="recon-auth",
+            iteration=2,
+            tool_name="grep",
+            inputs={"pattern": "session", "path": "app.py"},
+        ),
+        role="recon",
+        instance_id="recon-auth",
+    )
+    repository = QuarryRepository(db_path)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    for event_id, instance_id, summary, seconds in (
+        ("event-auth", "recon-auth", auth_summary, 1),
+        ("event-net", "recon-net", net_summary, 2),
+    ):
+        repository.append_event(
+            WorkflowEvent(
+                id=event_id,
+                scan_id="scan-1",
+                workspace_id="local",
+                event_type="agent.action_proposed",
+                payload={
+                    "agent_kind": "recon",
+                    "instance_id": instance_id,
+                    "iteration": "1",
+                    "tool_name": "grep",
+                    "reasoning_summary": summary,
+                    "scrubber_hits": 0,
+                    "check_result": {"passed": True, "failed_checks": []},
+                    "reasoning_retries": 0,
+                },
+                created_at=now + timedelta(seconds=seconds),
+            )
+        )
+
+    auth_page = await client.get_agent_feed_page("scan-1", "recon", "recon-auth", after_seq=0)
+    net_page = await client.get_agent_feed_page("scan-1", "recon", "recon-net", after_seq=0)
+
+    assert [(row.seq, row.reasoning_summary) for row in auth_page.rows] == [
+        (1, auth_summary),
+        (2, None),
+    ]
+    assert [(row.seq, row.reasoning_summary) for row in net_page.rows] == [(1, net_summary)]
+
+
+async def test_agent_feed_prefers_the_instance_event_over_a_legacy_one(
+    agent_feed_context: tuple[QuarryClient, Path, Path],
+) -> None:
+    client, artifact_root, db_path = agent_feed_context
+    _append(
+        artifact_root,
+        _record(
+            "tool_call",
+            instance_id="recon-1",
+            tool_name="grep",
+            inputs={"pattern": "handler"},
+        ),
+        role="recon",
+        instance_id="recon-1",
+    )
+    repository = QuarryRepository(db_path)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    events: list[tuple[str, dict[str, Any], int]] = [
+        (
+            "event-own",
+            {
+                "agent_kind": "recon",
+                "instance_id": "recon-1",
+                "iteration": "1",
+                "tool_name": "grep",
+                "reasoning_summary": "OWN-HYPOTHESIS: the handler parses the query string",
+                "scrubber_hits": 0,
+                "check_result": {"passed": True, "failed_checks": []},
+                "reasoning_retries": 0,
+            },
+            1,
+        ),
+        (
+            "event-legacy",
+            {
+                "agent_kind": "recon",
+                "iteration": "1",
+                "tool_name": "grep",
+                "reasoning_summary": "LEGACY-HYPOTHESIS: stored before instance ids",
+                "scrubber_hits": 0,
+                "check_result": {"passed": True, "failed_checks": []},
+                "reasoning_retries": 0,
+            },
+            2,
+        ),
+    ]
+    for event_id, payload, seconds in events:
+        repository.append_event(
+            WorkflowEvent(
+                id=event_id,
+                scan_id="scan-1",
+                workspace_id="local",
+                event_type="agent.action_proposed",
+                payload=payload,
+                created_at=now + timedelta(seconds=seconds),
+            )
+        )
+
+    page = await client.get_agent_feed_page("scan-1", "recon", "recon-1", after_seq=0)
+
+    assert [row.reasoning_summary for row in page.rows] == [
+        "OWN-HYPOTHESIS: the handler parses the query string"
     ]
 
 

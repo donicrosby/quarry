@@ -492,12 +492,18 @@ class TestReconEventRole:
             path.parent.name
             for path in (artifact_root / "agents" / "scan-kb-recon").glob("*/*.jsonl")
         }
+        instances = {
+            path.stem for path in (artifact_root / "agents" / "scan-kb-recon").glob("*/*.jsonl")
+        }
         assert roles == {"recon"}, "the recon loop must write its log under its role"
         proposed = [
             payload for event_type, payload in emitted if event_type == "agent.action_proposed"
         ]
         assert proposed, "the loop accepted an action but emitted no agent.action_proposed event"
         assert {payload["agent_kind"] for payload in proposed} == roles
+        assert {payload.get("instance_id") for payload in proposed} == instances, (
+            "the event must name the instance of the log it is written under"
+        )
 
     def test_recon_subsystem_stamps_the_role_its_log_is_written_under(
         self, tmp_path: Any, monkeypatch: Any
@@ -568,6 +574,9 @@ class TestReconEventRole:
             path.parent.name
             for path in (artifact_root / "agents" / "scan-recon-sub").glob("*/*.jsonl")
         }
+        instances = {
+            path.stem for path in (artifact_root / "agents" / "scan-recon-sub").glob("*/*.jsonl")
+        }
         assert roles == {"recon"}, "the recon loop must write its log under its role"
         proposed = [
             event.payload
@@ -576,3 +585,6 @@ class TestReconEventRole:
         ]
         assert proposed, "the loop accepted an action but persisted no agent.action_proposed event"
         assert {payload["agent_kind"] for payload in proposed} == roles
+        assert {payload.get("instance_id") for payload in proposed} == instances, (
+            "the event must name the instance of the log it is written under"
+        )
