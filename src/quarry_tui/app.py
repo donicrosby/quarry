@@ -8,6 +8,7 @@ from quarry_client.client import QuarryClient
 from quarry_tui.screens.dashboard import Dashboard
 from quarry_tui.screens.findings import FindingsScreen
 from quarry_tui.screens.integrations import IntegrationsScreen
+from quarry_tui.screens.live_agent import TERMINAL_SCAN_STATUSES, LiveAgentScreen
 
 
 class QuarryTuiApp(App[None]):
@@ -27,6 +28,12 @@ class QuarryTuiApp(App[None]):
         yield Footer()
 
     def on_dashboard_scan_selected(self, event: Dashboard.ScanSelected) -> None:
+        if event.status in TERMINAL_SCAN_STATUSES:
+            self.push_screen(FindingsScreen(self.client, event.scan_id))
+        else:
+            self.push_screen(LiveAgentScreen(self.client, event.scan_id))
+
+    def on_live_agent_screen_show_findings(self, event: LiveAgentScreen.ShowFindings) -> None:
         self.push_screen(FindingsScreen(self.client, event.scan_id))
 
     def on_findings_screen_show_integrations(self, event: FindingsScreen.ShowIntegrations) -> None:
@@ -47,9 +54,15 @@ class QuarryTuiApp(App[None]):
                     "\n"
                     "  Dashboard\n"
                     "    ↑ / ↓          move between scans\n"
-                    "    Enter          open findings for selected scan\n"
+                    "    Enter          open the selected scan\n"
+                    "                   (live view while running, findings once finished)\n"
                     "    q              quit\n"
                     "    ?              show this help\n"
+                    "\n"
+                    "  Live agent view\n"
+                    "    e              expand the latest row's full text\n"
+                    "    f              view findings\n"
+                    "    Esc / q        back to dashboard\n"
                     "\n"
                     "  Findings screen\n"
                     "    i              view integrations\n"

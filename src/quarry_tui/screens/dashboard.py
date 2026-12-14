@@ -9,9 +9,10 @@ from quarry_client.client import QuarryClient
 
 class Dashboard(Static):
     class ScanSelected(Message):
-        def __init__(self, scan_id: str) -> None:
+        def __init__(self, scan_id: str, status: str) -> None:
             super().__init__()
             self.scan_id = scan_id
+            self.status = status
 
     def __init__(self, client: QuarryClient) -> None:
         super().__init__()
@@ -20,7 +21,7 @@ class Dashboard(Static):
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield Label("↑/↓ navigate  Enter open  q quit  ? help", id="hint")
-        table = DataTable[str](id="scan-table")
+        table = DataTable[str](id="scan-table", cursor_type="row")
         table.add_columns("Scan ID", "Status", "Events", "Report", "Repository", "Error")
         yield table
 
@@ -47,4 +48,4 @@ class Dashboard(Static):
         row_data = table.get_row(event.row_key)
         scan_id = row_data[0]
         if scan_id not in ("no database", "error", ""):
-            self.post_message(self.ScanSelected(scan_id))
+            self.post_message(self.ScanSelected(scan_id, str(row_data[1])))
