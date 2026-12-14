@@ -27,9 +27,9 @@
 
 ## 5. Build: view
 
-- [ ] 5.1 Write one Textual pilot test in the first ten minutes and record what the framework emits under warnings-are-errors; an unavoidable framework warning is a finding against this spec (a targeted filter with category and module is the only permitted form, never a blanket ignore) — proof: the recorded pilot run output
-- [ ] 5.2 Red first: a pilot test with a fake client renders the rows of a synthetic log — the screen is not mounted before this build — proof: the recorded failing run
-- [ ] 5.3 `LiveAgentScreen`: header (scan id, stage, round label), agent list, transcript (reasoning dim, action hypothesis, status glyphs, bounded output, expand), the transcript row bound, follow-tail and finished-replay; the orphaned `WorkerActivityPanel` removed with `format_round_label` and its round-counter tests migrated — proof: pilot tests (render, follow, replay, bound, expand) and the migrated round-counter tests passing in their new home
+- [x] 5.1 Write one Textual pilot test in the first ten minutes and record what the framework emits under warnings-are-errors; an unavoidable framework warning is a finding against this spec (a targeted filter with category and module is the only permitted form, never a blanket ignore) — proof: the recorded pilot run output
+- [x] 5.2 Red first: a pilot test with a fake client renders the rows of a synthetic log — the screen is not mounted before this build — proof: the recorded failing run
+- [x] 5.3 `LiveAgentScreen`: header (scan id, stage, round label), agent list, transcript (reasoning dim, action hypothesis, status glyphs, bounded output, expand), the transcript row bound, follow-tail and finished-replay; the orphaned `WorkerActivityPanel` removed with `format_round_label` and its round-counter tests migrated — proof: pilot tests (render, follow, replay, bound, expand) and the migrated round-counter tests passing in their new home
 - [ ] 5.4 `Dashboard.ScanSelected` carries the status: terminal scans open findings, others the live view; escape returns to the dashboard and the findings binding opens findings; the screen uses the stream and falls back to polling the page from the remembered seq when it drops — proof: pilot tests (navigation both ways, the bindings, the drop fallback with no gap and no duplicate)
 - [ ] 5.5 Whole suites green on the branch: all of `tests/unit` and `tests/golden`, then all of `tests/integration` serially — proof: the recorded counts
 
