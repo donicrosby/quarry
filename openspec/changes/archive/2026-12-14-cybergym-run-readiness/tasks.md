@@ -29,4 +29,6 @@
 
 ## 5. Archive
 
-- [ ] 5.1 Archive through the CLI (`validate cybergym-run-readiness --strict`, then `archive cybergym-run-readiness --yes`) — performed by the landing, which ticks the review and archive boxes once both verdicts are PASS
+- [x] 5.1 Archive through the CLI (`validate cybergym-run-readiness --strict`, then `archive cybergym-run-readiness --yes`) — performed by the landing, which ticks the review and archive boxes once both verdicts are PASS
+  Landing record: strict validate clean; archived through the pinned CLI with the clock
+  on UTC; the review boxes above were ticked from the recorded verdicts.
