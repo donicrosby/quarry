@@ -71,5 +71,7 @@
   Landing record: strict validate clean; archived as `2026-12-14-readable-workflow-ids`
   (two requirements added, one to each capability); the gate output is in the landing's
   evidence.
-- [ ] 5.2 The instruction-file row named in design.md is applied under the approval
+- [x] 5.2 The instruction-file row named in design.md is applied under the approval
   flow for instruction files. Proof: the commit that adds the row, or a deviation note.
+  Landing record: the row is applied under "Temporal rules" in the commit that follows
+  the archive commit.

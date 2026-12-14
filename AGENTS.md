@@ -67,6 +67,7 @@ Quarry is a local-first vulnerability research harness. All packages live under 
 - **`activity.heartbeat()`** wrapped in `suppress(RuntimeError)` for direct-call compat.
 - Task queue: `quarry-control`.
 - All DB writes from workflows go through `persist-scan-state` activity.
+- Workflow ids name the run (`quarry-scan-{scan id}`, `quarry-test-{label}-{scan id}`, base id + `-resume-{uuid}`); a scan records its current workflow id in `metadata`, and the status/cancel endpoints resolve through it, falling back to the scan id for scans recorded without one.
 - **Use the default sandboxed workflow runner everywhere** (server and tests). The `temporal_worker` test fixture is sandboxed on purpose so determinism violations (e.g. `datetime.now()` from a helper called inside a workflow) fail in tests, not just in production. Pass `workflow.now()` / `workflow.uuid4()` into model constructors rather than relying on wall-clock defaults.
 
 ### Type safety
