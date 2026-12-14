@@ -155,6 +155,22 @@ def test_local_command_writes_run_result_artifact(tmp_path: Path, monkeypatch: A
     assert any(line == f"artifact={artifact}" for line in lines)
 
 
+def test_local_command_passes_the_harness_label(tmp_path: Path, monkeypatch: Any) -> None:
+    _install_fake_client(monkeypatch)
+
+    asyncio.run(
+        main._benchmark_local_command(  # type: ignore[reportPrivateUsage]
+            _settings(),
+            "examples/vulnerable-fastapi",
+            str(GROUND_TRUTH),
+            None,
+            artifact_root=tmp_path / "benchmarks",
+        )
+    )
+
+    assert _FakeQuarryClient.started[0]["benchmark_label"] == "local"
+
+
 def test_artifact_carries_populated_provenance(tmp_path: Path, monkeypatch: Any) -> None:
     _install_fake_client(monkeypatch)
     artifact_root = tmp_path / "benchmarks"

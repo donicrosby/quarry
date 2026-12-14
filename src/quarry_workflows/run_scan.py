@@ -217,6 +217,7 @@ from quarry_workflows.exploitation_loop import (
     evaluate_exploit_success,
     exploit_chain_to_candidate,
 )
+from quarry_workflows.ids import scan_id_from_workflow_id
 from quarry_workflows.image_target_stage import (
     ensure_image_ready,
     image_staging_root_for,
@@ -594,7 +595,7 @@ class RunScanWorkflow:
 
     @workflow.run
     async def run(self, scan_input: RunScanInput) -> RunScanResult:
-        scan_id = scan_input.scan_id or workflow.info().workflow_id
+        scan_id = scan_input.scan_id or scan_id_from_workflow_id(workflow.info().workflow_id)
         try:
             return await self._run(scan_input, scan_id)
         except (asyncio.CancelledError, TemporalCancelledError):
@@ -724,6 +725,9 @@ class RunScanWorkflow:
                 ),
                 metadata={
                     "repo_path": repo_path,
+                    # The current run's Temporal workflow id: the record the
+                    # status and cancel endpoints resolve the run through.
+                    "workflow_id": workflow.info().workflow_id,
                     "target_url": scan_input.target_url,
                     "output_dir": scan_input.output_dir,
                     "origin_url": origin_url or "",
