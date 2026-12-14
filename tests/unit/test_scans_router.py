@@ -33,6 +33,7 @@ from quarry.schemas import (
 from quarry_activities.inputs import RunDiffScanInput
 from quarry_persistence import QuarryRepository
 from quarry_server.app import create_app
+from quarry_server.schemas import StartScanRequest
 from quarry_workflows.run_scan import RunScanInput
 
 
@@ -204,6 +205,36 @@ async def test_resume_scan_restores_recorded_budget_cap(
     assert scan_input.budget_cap_usd == 0.25
 
 
+async def test_resume_restores_the_recorded_proof_flag(scan_api: ScanApiTestContext) -> None:
+    """scan-orchestration › A resumed run keeps the flag, like the cost cap."""
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        metadata={"proof_enabled": True},
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is True
+
+
+async def test_resume_of_a_scan_recorded_without_the_flag_stays_off(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """A scan recorded before the change carries no key; the run stays off."""
+    seed_scan_database(scan_api.db_path, status=ScanStatus.CANCELLED)
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is False
+
+
 async def test_start_scan_survives_directory_shaped_config_candidate(
     scan_api: ScanApiTestContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -279,6 +310,51 @@ async def test_start_scan_label_slugging_to_nothing_falls_back(
     assert response.status_code == 201
     scan_id = response.json()["scan_id"]
     assert scan_api.temporal_client.started_workflows[0].workflow_id == f"quarry-test-{scan_id}"
+
+
+def test_the_start_request_defaults_proof_off_and_accepts_it() -> None:
+    """scan-orchestration › A started scan may enable the prove loop: the request
+    schema carries the flag, default false."""
+    assert StartScanRequest(repo_path="/tmp/example-repo").proof_enabled is False
+    assert StartScanRequest(repo_path="/tmp/example-repo", proof_enabled=True).proof_enabled is True
+
+
+async def test_start_scan_passes_proof_enabled_into_the_run(scan_api: ScanApiTestContext) -> None:
+    """scan-orchestration › A request with the flag runs PROVE: the flag reaches
+    the started input (the run records it on the scan row it creates)."""
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "proof_enabled": True},
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is True
+
+
+async def test_start_scan_without_the_flag_leaves_proof_off(scan_api: ScanApiTestContext) -> None:
+    response = await scan_api.client.post("/scans", json={"repo_path": "/tmp/example-repo"})
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is False
+
+
+async def test_an_image_target_alone_does_not_enable_proof(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """scan-orchestration › An image target alone does not enable proof."""
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "image_target": _IMAGE_TARGET_KWARGS},
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is False
 
 
 async def test_resume_scan_starts_temporal_workflow(scan_api: ScanApiTestContext) -> None:

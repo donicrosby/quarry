@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 from httpx import ASGITransport
 
@@ -408,3 +411,24 @@ def seed_scan_database(
                 created_at=now,
             )
         )
+
+
+async def test_the_client_serializes_proof_enabled_only_when_true() -> None:
+    """scan-orchestration › A started scan may enable the prove loop: the field
+    is sent only when true, so an older server sees no new key."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(201, json={"scan_id": "s", "status": "RUNNING"})
+
+    async with QuarryClient(
+        base_url="http://test", transport=httpx.MockTransport(handler)
+    ) as client:
+        await client.start_scan(repo_path="/repo")
+        await client.start_scan(repo_path="/repo", proof_enabled=False)
+        await client.start_scan(repo_path="/repo", proof_enabled=True)
+
+    assert "proof_enabled" not in bodies[0]
+    assert "proof_enabled" not in bodies[1]
+    assert bodies[2]["proof_enabled"] is True

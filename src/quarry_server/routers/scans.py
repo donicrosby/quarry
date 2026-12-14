@@ -183,6 +183,9 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
             scan_seed=_resolve_scan_seed(pinned=quarry_config.scan_defaults.seed, scan_id=scan_id),
             dynamic_validation_enabled=body.dynamic_validation_enabled,
             live_prove_enabled=body.live_prove_enabled,
+            # The run records the flag on the scan row it creates, and the resume
+            # restores it from that record.
+            proof_enabled=body.proof_enabled,
             allowed_hosts=_allowed_hosts,
             auth_profiles_json=body.auth_profiles_json,
             integration_configs=resolve_integration_configs(quarry_config),
@@ -262,6 +265,9 @@ async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
                 if quarry_config.credibility is not None
                 else None
             ),
+            # Restored the way the cost cap is: the scan's record is the truth. A
+            # scan recorded before the flag existed carries no key and stays off.
+            proof_enabled=scan.metadata.get("proof_enabled") is True,
             budget_cap_usd=scan.budget_cap_usd,
         ),
         id=resumed_workflow_id,

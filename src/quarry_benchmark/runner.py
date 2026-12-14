@@ -101,6 +101,7 @@ def build_scan_request(
         image_target=target,
         benchmark=True,
         budget_cap_usd=budget_usd,
+        proof_enabled=True,
     )
 
 
@@ -380,6 +381,7 @@ async def _run_scan_task_on_loop(
                 benchmark=True,
                 benchmark_label=task.task_id,
                 budget_cap_usd=budget_usd,
+                proof_enabled=request.proof_enabled,
             )
         )
         scan_id = str(response["scan_id"])

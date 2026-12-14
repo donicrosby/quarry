@@ -36,6 +36,11 @@ class StartScanRequest(BaseModel):
     # target_url presence alone must NOT enable live validation.
     dynamic_validation_enabled: bool = False
     live_prove_enabled: bool = False
+    # When True, run the agentic PROVE stage after AGENTIC_VALIDATE — for a scan
+    # that names an image target, the crash-input loop over that target. False
+    # (the default) keeps today's behavior: the stage does no proof work and is
+    # persisted as skipped.
+    proof_enabled: bool = False
     # AuthProfileSet serialized as JSON; None = unauthenticated.
     auth_profiles_json: str | None = None
     # True for benchmark scoring runs: forces integrations off (no lifecycle

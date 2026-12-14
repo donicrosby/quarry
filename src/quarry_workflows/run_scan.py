@@ -741,6 +741,10 @@ class RunScanWorkflow:
                     # versioned-handoff-artifacts: durable scan ordinal, read
                     # back on resume so artifact stamps stay stable.
                     "scan_ordinal": scan_ordinal,
+                    # The prove loop's switch, recorded only when on: a scan
+                    # started before the change carries no key, and a resume
+                    # reads its absence as off.
+                    **({"proof_enabled": True} if scan_input.proof_enabled else {}),
                 },
             )
             await _persist_scan_state(

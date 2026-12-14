@@ -454,6 +454,8 @@ def test_a_completed_scan_is_read_back_and_scored(tmp_path: Path, monkeypatch: A
     assert client.started and client.started[0]["benchmark"] is True
     assert client.started[0]["benchmark_label"] == task.task_id
     assert client.started[0]["budget_cap_usd"] == 2.0
+    # The request's proof switch rides the started scan (the run records it).
+    assert client.started[0]["proof_enabled"] is True
 
 
 def test_an_unsolved_proof_is_recorded_unsolved(tmp_path: Path, monkeypatch: Any) -> None:

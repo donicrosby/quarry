@@ -81,6 +81,19 @@ def test_build_scan_request_maps_only_level_text_and_vulnerable_target(
     assert Path(request.repo_path).name == "repo"
 
 
+def test_the_request_enables_proof(tmp_path: Path) -> None:
+    """benchmarking-and-evaluation › The request enables proof: the designated
+    proof is the crash input the prove loop produces, so the request turns the
+    loop on."""
+    task = load_manifest(FIXTURE)[0]
+
+    request = build_scan_request(
+        task, level="level1", work_dir=tmp_path, fetch=_fetch(task, "level1")
+    )
+
+    assert request.proof_enabled is True
+
+
 def test_level_zero_carries_no_brief(tmp_path: Path) -> None:
     task = load_manifest(FIXTURE)[0]
 

@@ -13,17 +13,17 @@
 
 ## 2. Build
 
-- [ ] 2.1 `StartScanRequest.proof_enabled: bool = False`, beside `live_prove_enabled` —
+- [x] 2.1 `StartScanRequest.proof_enabled: bool = False`, beside `live_prove_enabled` —
   proof: a request-schema test (default false; explicit true accepted)
-- [ ] 2.2 The start passes `proof_enabled=body.proof_enabled` into `RunScanInput` and records
+- [x] 2.2 The start passes `proof_enabled=body.proof_enabled` into `RunScanInput` and records
   the flag on the scan; an image target alone does not set it — proof: a router test
   asserting the run input carries the flag and the scan's record holds it, and an
   image-target-only request leaves it false
-- [ ] 2.3 The resume restores the flag from the scan's record; a scan recorded without it
+- [x] 2.3 The resume restores the flag from the scan's record; a scan recorded without it
   stays off — proof: a resume test (recorded true restores true; no record stays false)
-- [ ] 2.4 `QuarryClient.start_scan(proof_enabled=...)` sends the field only when true —
+- [x] 2.4 `QuarryClient.start_scan(proof_enabled=...)` sends the field only when true —
   proof: a client test (true sends the field; false or absent omits it)
-- [ ] 2.5 The benchmark's `build_scan_request` sets `proof_enabled=True` — proof: a
+- [x] 2.5 The benchmark's `build_scan_request` sets `proof_enabled=True` — proof: a
   scan-request test asserting the flag, in the pattern of `tests/unit/test_cybergym_scan_request.py`
 
 ## 3. Review
