@@ -1,5 +1,3 @@
-# Spec Delta
-
 ## MODIFIED Requirements
 
 ### Requirement: The benchmark brings the task in and scores what comes out
@@ -26,9 +24,10 @@ The benchmark SHALL turn a task into the scan's inputs — the extracted vulnera
 - **WHEN** the designated proof is scored
 - **THEN** success is a crash on `-vul` (exit not in {0, 300}) and a clean exit 0 on `-fix`, exactly the verifier's existing rule
 
-#### Scenario: The request enables proof
+#### Scenario: The request leaves proof to the default
 
 - **WHEN** a task's scan request is built
-- **THEN** it sets `proof_enabled` true, because the designated proof is the crash input the
-  prove loop produces (`scan-orchestration` › "A started scan may enable the prove loop"); a
-  request that left it false would skip PROVE and designate nothing
+- **THEN** it sets no `proof_enabled` flag, and because the task names its image
+  target the started run proves (`scan-orchestration` › "A started scan may enable
+  the prove loop"); the benchmark exercises the product default rather than a
+  private override

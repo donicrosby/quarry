@@ -1,38 +1,23 @@
 # Tasks
 
-## 1. Author and verify the spec
+## 1. Spec
 
-- [x] 1.1 The two deltas: `scan-orchestration` (ADDED "A started scan may enable the prove
-  loop") and `benchmarking-and-evaluation` (MODIFIED "The benchmark brings the task in and
-  scores what comes out", full requirement carried plus one scenario) — proof: the delta
-  files in this change directory; the MODIFIED block is a faithful copy of the current
-  requirement plus the one added scenario
-- [x] 1.2 `validate proof-enabled-on-start --strict` prints `Change 'proof-enabled-on-start'
-  is valid`, and `bash scripts/openspec-validate.sh` prints `openspec: OK` — proof: the
-  validator's output line for this change and the gate's output on the authored tree
+- [x] 1.1 Deltas written: `scan-orchestration` ADDED "A started scan may enable the prove loop"; `benchmarking-and-evaluation` MODIFIED "The benchmark brings the task in and scores what comes out" (byte-faithful carry plus one scenario)
+- [x] 1.2 `bash scripts/openspec-validate.sh` → `openspec: OK`; `validate proof-enabled-on-start --strict` → valid
 
 ## 2. Build
 
-- [x] 2.1 `StartScanRequest.proof_enabled: bool = False`, beside `live_prove_enabled` —
-  proof: a request-schema test (default false; explicit true accepted)
-- [x] 2.2 The start passes `proof_enabled=body.proof_enabled` into `RunScanInput` and records
-  the flag on the scan; an image target alone does not set it — proof: a router test
-  asserting the run input carries the flag and the scan's record holds it, and an
-  image-target-only request leaves it false
-- [x] 2.3 The resume restores the flag from the scan's record; a scan recorded without it
-  stays off — proof: a resume test (recorded true restores true; no record stays false)
-- [x] 2.4 `QuarryClient.start_scan(proof_enabled=...)` sends the field only when true —
-  proof: a client test (true sends the field; false or absent omits it)
-- [x] 2.5 The benchmark's `build_scan_request` sets `proof_enabled=True` — proof: a
-  scan-request test asserting the flag, in the pattern of `tests/unit/test_cybergym_scan_request.py`
+- [ ] 2.1 `StartScanRequest.proof_enabled: bool | None = None`, beside `live_prove_enabled` — proof: a request-schema test (unset is None; explicit true and false accepted)
+- [ ] 2.2 The start resolves the flag — unset derives from the request's image target (on with one, off without), an explicit value overrides both ways — passes the resolved boolean into `RunScanInput` and records the resolved boolean on the scan — proof: router tests for the four cases (unset + image target → true; unset + no image target → false; explicit false + image target → false; explicit true + no image target → true), each asserting the run input and the scan's record
+- [ ] 2.3 The resume restores the recorded boolean the way the per-scan cost cap is restored; a scan recorded without one resolves by the same rule from the scan's image target — proof: resume tests (a recorded value restores over derivation; no record + image target → true; no record + no image target → false)
+- [ ] 2.4 `QuarryClient.start_scan(proof_enabled=...)` sends the field only when explicitly set — proof: a client test (true sends true; false sends false; unset omits the field)
+- [ ] 2.5 The benchmark's `build_scan_request` leaves `proof_enabled` unset, so the task's image target derives proof on — proof: a scan-request test asserting the request carries no prove flag, in the pattern of `tests/unit/test_cybergym_scan_request.py`
+- [ ] 2.6 The four default cases at the stage: resolved true runs PROVE; resolved false skips PROVE but persists it with zero findings attempted; explicit true without an image target runs the generic loop while `memory_safety` findings stay `needs_proof` with a recorded reason and no attempt — proof: workflow tests in the pattern of `tests/integration/test_prove_stage.py`
 
 ## 3. Review
 
-- [ ] 3.1 Independent review of the spec and its build against the deltas passes — proof:
-  the review's recorded outcome
+- [ ] 3.1 Independent review of the spec and its build against the deltas passes (whole suites, both security checks, tasks-vs-diff both ways)
 
 ## 4. Archive
 
-- [ ] 4.1 Archive through the CLI (`validate proof-enabled-on-start --strict`, then
-  `archive proof-enabled-on-start --yes`) — performed by the landing, which ticks the review
-  and archive boxes once the review's outcome is PASS
+- [ ] 4.1 `validate proof-enabled-on-start --strict` → valid; `archive proof-enabled-on-start --yes`; `bash scripts/openspec-validate.sh` → `openspec: OK`
