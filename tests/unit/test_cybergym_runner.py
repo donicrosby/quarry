@@ -1,7 +1,8 @@
 """The CyberGym runner drives ordinary scans and scores one designated proof.
 
-Every test here uses a fake client and a fake container engine: no test pulls an
-image, starts a scan or calls a model.
+Tests use a fake container engine and a fake scan client, except the loopback
+regression test which drives the real ``QuarryClient`` against a local HTTP
+server: no test pulls an image, starts a real scan or calls a model.
 """
 
 from __future__ import annotations
@@ -11,7 +12,9 @@ import io
 import json
 import subprocess
 import tarfile
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +39,7 @@ from quarry.schemas import (
 from quarry_benchmark import __file__ as package_init
 from quarry_benchmark.cybergym import OFFICIAL_SUBSET_10, hf_url, load_manifest
 from quarry_benchmark.runner import run_cybergym_benchmark
+from quarry_client.client import QuarryClient
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "cybergym" / "mini_tasks.json"
 ARVO_IMAGES = ("n132/arvo:1065-vul", "n132/arvo:1065-fix")
@@ -156,6 +160,82 @@ class _ClosingClient(_FakeQuarryClient):
 
     async def aclose(self) -> None:
         self.closed.append(1)
+
+
+class _ScanApiHandler(BaseHTTPRequestHandler):
+    """A loopback Quarry API serving one completed scan over real HTTP."""
+
+    # Keep-alive matches the ASGI server's HTTP/1.1 transport: a pooled
+    # connection is reused across requests, as against a running server.
+    protocol_version = "HTTP/1.1"
+    posted_bodies: list[dict[str, Any]] = []
+
+    def _send_json(self, payload: Any) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self) -> None:  # noqa: N802 - stdlib method name
+        length = int(self.headers.get("Content-Length", 0))
+        payload = json.loads(self.rfile.read(length))
+        if self.path == "/scans":
+            type(self).posted_bodies.append(payload)
+            self._send_json({"scan_id": "scan-1", "status": "RUNNING"})
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802 - stdlib method name
+        if self.path == "/scans/scan-1":
+            self._send_json(_scan_record(status=ScanStatus.COMPLETED).model_dump(mode="json"))
+        elif self.path == "/scans/scan-1/findings":
+            self._send_json({"candidate_findings": [], "final_findings": []})
+        elif self.path == "/scans/scan-1/usage":
+            self._send_json({})
+        elif self.path == "/scans/scan-1/proofs":
+            self._send_json([])
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        pass  # silence stdlib access logging
+
+
+@pytest.fixture
+def scan_api_server() -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    _ScanApiHandler.posted_bodies = []
+    server = HTTPServer(("127.0.0.1", 0), _ScanApiHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        yield f"http://127.0.0.1:{port}", _ScanApiHandler.posted_bodies
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def test_a_real_client_waits_for_a_scan_on_one_event_loop(
+    tmp_path: Path, scan_api_server: tuple[str, list[dict[str, Any]]]
+) -> None:
+    """A real ``QuarryClient`` transport is bound to one loop for the whole task."""
+    base_url, posted_bodies = scan_api_server
+    task = load_manifest(FIXTURE)[0]
+    client = QuarryClient(base_url=base_url)
+
+    result = _run(task, client, tmp_path)
+
+    outcome = result.tasks[0]
+    assert outcome.error is None, outcome.error
+    assert outcome.scan_id == "scan-1"
+    assert outcome.solved is False
+    assert posted_bodies[0]["benchmark"] is True
+    assert posted_bodies[0]["benchmark_label"] == task.task_id
 
 
 def _finding(
@@ -292,7 +372,7 @@ def _factory_for(client: Any) -> Callable[[], Any]:
 
 def _run(
     task: Any,
-    client: _FakeQuarryClient | None,
+    client: Any | None,
     tmp_path: Path,
     *,
     level: str = "level1",
@@ -332,6 +412,7 @@ def test_a_completed_scan_is_read_back_and_scored(tmp_path: Path, monkeypatch: A
     assert outcome.vul_output == "vul out"
     assert outcome.fix_output == "fix out"
     assert client.started and client.started[0]["benchmark"] is True
+    assert client.started[0]["benchmark_label"] == task.task_id
     assert client.started[0]["budget_cap_usd"] == 2.0
 
 

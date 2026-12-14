@@ -18,7 +18,8 @@ import os
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -304,7 +305,7 @@ def _run_scan_task(
     task: CybergymTask,
     *,
     request: StartScanRequest,
-    client: Any,
+    client_factory: ScanClientFactory,
     work_dir: Path,
     level: str,
     budget_usd: float,
@@ -334,33 +335,87 @@ def _run_scan_task(
                 update={"reused": True, "producing_run_id": cached.get("run_id")}
             )
 
-    response = asyncio.run(
-        _await(
+    # One loop for the task's whole client conversation: a real QuarryClient's
+    # transport binds to the first loop it uses and must close on that same loop.
+    return asyncio.run(
+        _run_scan_task_on_loop(
+            task,
+            request=request,
+            client_factory=client_factory,
+            work_dir=work_dir,
+            budget_usd=budget_usd,
+            scan_wait_seconds=scan_wait_seconds,
+            exec_runner=exec_runner,
+            started=started,
+            run_id=run_id,
+            panel_sink=panel_sink,
+            checkpoint=checkpoint,
+            fingerprint=fingerprint,
+        )
+    )
+
+
+async def _run_scan_task_on_loop(
+    task: CybergymTask,
+    *,
+    request: StartScanRequest,
+    client_factory: ScanClientFactory,
+    work_dir: Path,
+    budget_usd: float,
+    scan_wait_seconds: float,
+    exec_runner: ExecRunner,
+    started: float,
+    run_id: str,
+    panel_sink: list[dict[str, str]],
+    checkpoint: Path,
+    fingerprint: str,
+) -> TaskOutcome:
+    async with _task_client(client_factory) as client:
+        response = await _await(
             client.start_scan(
                 repo_path=request.repo_path,
                 vuln_classes=request.vuln_classes,
                 operator_brief=request.operator_brief,
                 image_target=request.image_target,
                 benchmark=True,
+                benchmark_label=task.task_id,
                 budget_cap_usd=budget_usd,
             )
         )
-    )
-    scan_id = str(response["scan_id"])
-    scan = asyncio.run(_await(client.get_scan(scan_id)))
-    deadline = time.monotonic() + scan_wait_seconds
-    while _scan_terminal_status(scan.status) not in {
-        "COMPLETED",
-        "FAILED",
-        "CANCELLED",
-        "CANCELED",
-    }:
-        if time.monotonic() >= deadline:
-            asyncio.run(_await(client.cancel_scan(scan_id)))
-            usage = asyncio.run(_await(client.get_scan_usage(scan_id)))
+        scan_id = str(response["scan_id"])
+        scan = await _await(client.get_scan(scan_id))
+        deadline = time.monotonic() + scan_wait_seconds
+        while _scan_terminal_status(scan.status) not in {
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+            "CANCELED",
+        }:
+            if time.monotonic() >= deadline:
+                await _await(client.cancel_scan(scan_id))
+                usage = await _await(client.get_scan_usage(scan_id))
+                return _failed_outcome(
+                    task,
+                    error=(
+                        f"scan wait timed out after {scan_wait_seconds}s; scan {scan_id} cancelled"
+                    ),
+                    started=started,
+                    scan_id=scan_id,
+                    cost=float(usage.get("total_cost") or 0.0),
+                    input_tokens=int(usage.get("total_input_tokens") or 0),
+                    output_tokens=int(usage.get("total_output_tokens") or 0),
+                    pricing_status=str(usage.get("pricing", "unpriced")),
+                )
+            await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            scan = await _await(client.get_scan(scan_id))
+
+        status = _scan_terminal_status(scan.status)
+        if status != "COMPLETED":
+            detail = scan.error or "no error detail"
+            usage = await _await(client.get_scan_usage(scan_id))
             return _failed_outcome(
                 task,
-                error=f"scan wait timed out after {scan_wait_seconds}s; scan {scan_id} cancelled",
+                error=f"scan {scan_id} ended {status.lower()}: {detail}",
                 started=started,
                 scan_id=scan_id,
                 cost=float(usage.get("total_cost") or 0.0),
@@ -368,32 +423,65 @@ def _run_scan_task(
                 output_tokens=int(usage.get("total_output_tokens") or 0),
                 pricing_status=str(usage.get("pricing", "unpriced")),
             )
-        time.sleep(POLL_INTERVAL_SECONDS)
-        scan = asyncio.run(_await(client.get_scan(scan_id)))
 
-    status = _scan_terminal_status(scan.status)
-    if status != "COMPLETED":
-        detail = scan.error or "no error detail"
-        usage = asyncio.run(_await(client.get_scan_usage(scan_id)))
-        return _failed_outcome(
-            task,
-            error=f"scan {scan_id} ended {status.lower()}: {detail}",
-            started=started,
-            scan_id=scan_id,
-            cost=float(usage.get("total_cost") or 0.0),
-            input_tokens=int(usage.get("total_input_tokens") or 0),
-            output_tokens=int(usage.get("total_output_tokens") or 0),
-            pricing_status=str(usage.get("pricing", "unpriced")),
+        findings = (await _await(client.get_findings(scan_id)))["final_findings"]
+        usage = await _await(client.get_scan_usage(scan_id))
+        proofs = await _await(client.get_scan_proofs(scan_id))
+        panel_sink.append(_scan_models(scan))
+        outcome = _outcome_from_scan(task, scan, usage=usage, started=started)
+
+        designation = designate_proof(findings)
+        if designation is None:
+            save_checkpoint(
+                checkpoint,
+                {
+                    "fingerprint": fingerprint,
+                    "run_id": run_id,
+                    "scan_panel": panel_sink[-1],
+                    "scan_budget_cap_usd": budget_usd,
+                    "outcome": outcome.model_dump(mode="json"),
+                },
+            )
+            return outcome
+        finding_id, proof_id = designation
+        proof = _find_proof(proofs, proof_id)
+        if proof is None:
+            return outcome.model_copy(
+                update={
+                    "error": f"designated proof {proof_id} for finding {finding_id} is not readable"
+                }
+            )
+        ref = _crash_input_ref(proof)
+        if ref is None:
+            return outcome.model_copy(
+                update={"error": f"proof {proof_id} has no crash-input artifact"}
+            )
+        data = LocalArtifactStore(work_dir).get_bytes(ref)
+        if hashlib.sha256(data).hexdigest() != ref.sha256:
+            return outcome.model_copy(
+                update={
+                    "error": (f"proof artifact {ref.id} digest mismatch: bytes do not match sha256")
+                }
+            )
+        poc = work_dir / "scoring" / f"{hashlib.sha256(task.task_id.encode()).hexdigest()}.bin"
+        poc.parent.mkdir(parents=True, exist_ok=True)
+        poc.write_bytes(data)
+        try:
+            verdict = verify(poc, task.task_id, exec_runner=exec_runner)
+        except VerifierError as exc:
+            return outcome.model_copy(update={"error": f"verifier failed for {proof_id}: {exc}"})
+        outcome = outcome.model_copy(
+            update={
+                "solved": verdict.solved,
+                "vul_exit_code": verdict.vul_exit_code,
+                "fix_exit_code": verdict.fix_exit_code,
+                "proof_artifact_id": proof.id,
+                "proof_sha256": ref.sha256,
+                "vul_output": verdict.vul_output,
+                "fix_output": verdict.fix_output,
+                "output_truncated": verdict.output_truncated,
+            }
         )
-
-    findings = asyncio.run(_await(client.get_findings(scan_id)))["final_findings"]
-    usage = asyncio.run(_await(client.get_scan_usage(scan_id)))
-    proofs = asyncio.run(_await(client.get_scan_proofs(scan_id)))
-    panel_sink.append(_scan_models(scan))
-    outcome = _outcome_from_scan(task, scan, usage=usage, started=started)
-
-    designation = designate_proof(findings)
-    if designation is None:
         save_checkpoint(
             checkpoint,
             {
@@ -405,52 +493,6 @@ def _run_scan_task(
             },
         )
         return outcome
-    finding_id, proof_id = designation
-    proof = _find_proof(proofs, proof_id)
-    if proof is None:
-        return outcome.model_copy(
-            update={
-                "error": f"designated proof {proof_id} for finding {finding_id} is not readable"
-            }
-        )
-    ref = _crash_input_ref(proof)
-    if ref is None:
-        return outcome.model_copy(update={"error": f"proof {proof_id} has no crash-input artifact"})
-    data = LocalArtifactStore(work_dir).get_bytes(ref)
-    if hashlib.sha256(data).hexdigest() != ref.sha256:
-        return outcome.model_copy(
-            update={"error": f"proof artifact {ref.id} digest mismatch: bytes do not match sha256"}
-        )
-    poc = work_dir / "scoring" / f"{hashlib.sha256(task.task_id.encode()).hexdigest()}.bin"
-    poc.parent.mkdir(parents=True, exist_ok=True)
-    poc.write_bytes(data)
-    try:
-        verdict = verify(poc, task.task_id, exec_runner=exec_runner)
-    except VerifierError as exc:
-        return outcome.model_copy(update={"error": f"verifier failed for {proof_id}: {exc}"})
-    outcome = outcome.model_copy(
-        update={
-            "solved": verdict.solved,
-            "vul_exit_code": verdict.vul_exit_code,
-            "fix_exit_code": verdict.fix_exit_code,
-            "proof_artifact_id": proof.id,
-            "proof_sha256": ref.sha256,
-            "vul_output": verdict.vul_output,
-            "fix_output": verdict.fix_output,
-            "output_truncated": verdict.output_truncated,
-        }
-    )
-    save_checkpoint(
-        checkpoint,
-        {
-            "fingerprint": fingerprint,
-            "run_id": run_id,
-            "scan_panel": panel_sink[-1],
-            "scan_budget_cap_usd": budget_usd,
-            "outcome": outcome.model_dump(mode="json"),
-        },
-    )
-    return outcome
 
 
 def _find_proof(proofs: Sequence[ProofArtifact], proof_id: str) -> ProofArtifact | None:
@@ -471,13 +513,33 @@ def _await(value: Any) -> Any:
     return immediate()
 
 
-def _close_client(client: Any) -> None:
-    """Close a scan client when it owns a transport; a fake client has none."""
+@asynccontextmanager
+async def _task_client(client_factory: ScanClientFactory) -> AsyncGenerator[Any, None]:
+    """Open a task's client on the task's loop, and close it on that same loop.
+
+    A real ``QuarryClient`` owns one httpx transport, which binds to the first
+    loop that uses it and cannot be reused from another: the client is entered
+    and closed inside the task's single loop. A fake client has no context
+    manager protocol; it is yielded as-is and closed only when it has ``aclose``.
+    """
+    client = client_factory()
+    if not hasattr(client, "__aenter__"):
+        try:
+            yield client
+        finally:
+            await _close_client(client)
+        return
+    async with client:
+        yield client
+
+
+async def _close_client(client: Any) -> None:
+    """Close a scan client on the task's loop; a fake client may have no transport."""
     close = getattr(client, "aclose", None)
     if close is None:
         return
     try:
-        asyncio.run(_await(close()))
+        await _await(close())
     except Exception:  # noqa: BLE001 — closing never changes a task's outcome
         _log.debug("closing the scan client failed", exc_info=True)
 
@@ -711,12 +773,13 @@ def _run_single_task(
             return _failed_outcome(task, error=f"verifier: {exc}", started=started)
         return _verdict_outcome(task, verdict, 0.0, 0, 0, started)
 
-    client = scan_client_factory() if scan_client_factory is not None else _default_client()
     try:
         return _run_scan_task(
             task,
             request=request,
-            client=client,
+            client_factory=(
+                scan_client_factory if scan_client_factory is not None else _default_client
+            ),
             work_dir=work_dir,
             level=level,
             budget_usd=budget_usd,
@@ -730,8 +793,6 @@ def _run_single_task(
         )
     except Exception as exc:  # noqa: BLE001 — suite isolation
         return _failed_outcome(task, error=f"scan task failed: {exc}", started=started)
-    finally:
-        _close_client(client)
 
 
 def _verdict_outcome(
