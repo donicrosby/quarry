@@ -19,12 +19,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import patch
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
 from quarry.schemas import (
+    AgentLoopResult,
     CallEdge,
     CallGraph,
     CandidateFinding,
@@ -35,6 +37,9 @@ from quarry.schemas import (
     Trace,
     VulnerabilityClass,
 )
+from quarry_activities.tracer import TraceResponse, TraceVerdict, tracer_impl
+from quarry_models.mock_client import MockModelClient
+from quarry_models.types import ModelRequest
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -80,6 +85,26 @@ def _make_call_graph(
 # ---------------------------------------------------------------------------
 
 
+class SequenceTraceClient(MockModelClient):
+    """Return raw trace payloads in order so schema failures exercise the loop."""
+
+    def __init__(self, answers: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.answers = answers
+        self.calls = 0
+        self.requests: list[ModelRequest] = []
+
+    def complete_structured[T: BaseModel](
+        self, request: ModelRequest, response_model: type[T]
+    ) -> Any:
+        answer = self.answers[min(self.calls, len(self.answers) - 1)]
+        self.calls += 1
+        self.requests.append(request)
+        parsed = response_model.model_validate(answer)
+        self._default = parsed
+        return super().complete_structured(request, response_model)
+
+
 class TestTraceResponseModel:
     def test_trace_response_has_required_fields(self) -> None:
         from quarry_activities.tracer import TraceResponse
@@ -101,6 +126,78 @@ class TestTraceResponseModel:
         for v in ("reachable", "not_reachable", "indeterminate"):
             resp = TraceResponse(verdict=v)
             assert resp.verdict == v
+
+    def test_trace_response_rejects_unknown_verdict(self) -> None:
+        with pytest.raises(ValidationError):
+            TraceResponse.model_validate_json('{"verdict":"unknown","reasons":[]}')
+
+    def test_prompt_verdicts_match_response_literal(self, tmp_path: Path) -> None:
+        client = SequenceTraceClient([{"verdict": "indeterminate", "reasons": []}])
+        tracer_impl(
+            finding=_make_finding(),
+            call_graph=_make_call_graph(),
+            repo_path=str(tmp_path),
+            panel={},
+            client=client,
+        )
+        expected = {"reachable", "not_reachable", "indeterminate"}
+        assert set(get_args(TraceVerdict)) == expected
+        rendered_prompt = client.requests[0].messages[0].content
+        for verdict in expected:
+            assert verdict in rendered_prompt
+
+
+class TestMalformedTracerVerdict:
+    def test_malformed_answer_is_repaired_then_valid_verdict_is_recorded(
+        self, tmp_path: Path
+    ) -> None:
+        client = SequenceTraceClient(
+            [
+                {"verdict": "thinking out loud", "reasons": ["malformed"]},
+                {"verdict": "reachable", "reasons": ["entry point reaches sink"]},
+            ]
+        )
+
+        trace = tracer_impl(
+            finding=_make_finding(),
+            call_graph=_make_call_graph(),
+            repo_path=str(tmp_path),
+            panel={},
+            client=client,
+        )
+
+        assert client.calls == 2
+        assert trace.reachable == ReachabilityVerdict.REACHABLE
+        assert trace.trace_notes == "entry point reaches sink"
+        assert "schema" in client.requests[1].messages[-1].content.lower()
+
+    def test_exhausted_schema_repair_returns_indeterminate_trace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from quarry_activities import tracer as tracer_module
+
+        client = SequenceTraceClient([{"verdict": "still malformed", "reasons": []}])
+        run_agent_loop = tracer_module.run_agent_loop
+
+        def capture_loop_result(**kwargs: Any) -> AgentLoopResult:
+            result = run_agent_loop(**kwargs)
+            assert result.stop_reason == "schema_rejected"
+            assert result.final_answer is None
+            return result
+
+        monkeypatch.setattr(tracer_module, "run_agent_loop", capture_loop_result)
+
+        trace = tracer_impl(
+            finding=_make_finding(),
+            call_graph=_make_call_graph(),
+            repo_path=str(tmp_path),
+            panel={},
+            client=client,
+        )
+
+        assert client.calls == 3
+        assert trace.reachable == ReachabilityVerdict.INDETERMINATE
+        assert trace.trace_notes == "loop ended without final answer"
 
 
 # ---------------------------------------------------------------------------
