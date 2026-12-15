@@ -50,13 +50,13 @@ litellm 1.88.1 streaming facts (read from the installed package):
   (`litellm/litellm_core_utils/streaming_handler.py`): a **sync** iterator
   (`__next__`, `__iter__`), with an async `aclose()` but **no sync `close()`**. Its
   underlying `completion_stream` is the closeable object — litellm's own cleanup in
-  `__iter__` uses `hasattr(stream, "close")` then `.close()`.
+  `aclose()` uses `hasattr(stream, "close")` then `.close()`.
 - Chunks are litellm `ModelResponse` objects whose `choices[0].delta`
   (`litellm/types/utils.py`, `Delta`) carries `content`, `reasoning_content`
   (the attribute is deleted when absent — read it with `getattr`), and `tool_calls`
   as indexed fragments (`id` / `function.name` on the first, argument fragments
   after).
-- `litellm.stream_chunk_builder(chunks, messages=..., model=...)`
+- `litellm.stream_chunk_builder(chunks, messages=...)`
   (`litellm/main.py`) aggregates a chunk list into one `ModelResponse`:
   content concatenation, tool-call assembly by delta index
   (`ChunkProcessor.get_combined_tool_content`), reasoning concatenation in chunk
@@ -212,7 +212,7 @@ Trade-off recorded under Risks.
 
 The client calls `litellm.completion(stream=True,
 stream_options={"include_usage": True}, ...)` and aggregates the collected chunks
-with `litellm.stream_chunk_builder(chunks, messages=..., model=...)`, whose result
+with `litellm.stream_chunk_builder(chunks, messages=...)`, whose result
 has the same `choices[0].message` / `usage` / `finish_reason` shape the client's
 `_content` / `_finish_reason` / `_usage_dict` helpers read today. The parse path
 and the `ModelResponse` construction are unchanged; the invocation record is no
@@ -220,7 +220,9 @@ longer built after a successful parse — it is built before parsing and marked 
 the call's outcome (see "Every call leaves a record, marked with its outcome"),
 because the parse-before-record order left every failed parse unrecorded.
 Aggregation is a module-level function so tests can drive it directly with fake
-chunks — that is the seam for the reasoning-order and tool-call-assembly scenarios.
+chunks — that is the seam for the reasoning-order and tool-call-assembly scenarios;
+the builder takes the model from the first chunk (`chunks[0]["model"]`), not a
+parameter, so the fake chunks carry a `model` field.
 Rejected: hand-rolled delta assembly — it duplicates per-provider quirks litellm
 already maintains (index assembly, reasoning ordering, provider-specific fields).
 

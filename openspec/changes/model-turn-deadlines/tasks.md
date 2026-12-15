@@ -151,7 +151,14 @@ that carries its work.
   whitespace-only, the loop's `(ValidationError, EmptyModelContentError)` catch in
   the bounded parse-retry branch, and the `_feedback/empty_content.1.0.0.j2`
   template with its renderer branch. Proof: 8.1's tests pass.
-- [ ] 8.3 Whole-suite proof on the group's tip: all of `tests/unit` and
+- [ ] 8.3 Fix the repair warning's attempt label: the counter increments before the
+  log today, so the exhausting failure prints `max+1/max`. Make the warning label the
+  attempt `n/max_parse_retries` with `n` starting at 1 and never exceeding
+  `max_parse_retries` (a one-line fix to the increment/log order or the logged count).
+  Proof (red-first): a test capturing the warning on persistent empty content asserts
+  the first repair reads `1/max` and no warning reads above `max/max`; it fails on the
+  current label and passes after the fix. 8.1's tests stay green.
+- [ ] 8.4 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the
   group's range is clean.

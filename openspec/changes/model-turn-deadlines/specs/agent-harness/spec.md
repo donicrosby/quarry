@@ -165,3 +165,12 @@ other parse failures, unchanged in count, halting `schema_rejected` on exhaustio
 - **WHEN** the reply is empty with `finish_reason=length`
 - **THEN** the invocation record's outcome is `truncated`, and the repair
   feedback still names the empty reply
+
+#### Scenario: The repair warning counts attempts within the bound
+
+- **WHEN** persistent empty content drives the bounded repair with the loop's
+  warning log captured
+- **THEN** the warning names the empty case and labels the attempt
+  `n/max_parse_retries` with `n` starting at 1 on the first repair and never
+  exceeding `max_parse_retries` (no `3/2`-style label above the bound at the
+  default of 2)
