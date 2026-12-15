@@ -72,6 +72,45 @@ litellm 1.88.1 streaming facts (read from the installed package):
   (`_check_max_streaming_duration` in `streaming_handler.py`) — it cannot interrupt
   a blocked read and is not a per-call setting.
 
+The empty-content failure class (read from the tree, and from live probes through
+the real model layer):
+
+- Of 255 logged calls on a later live run, 31 (12.2%) returned HTTP 200 with an
+  empty content string; 7 loops exhausted the parse-repair bound and halted
+  `schema_rejected`, each wasting its whole task. The empty-content error is
+  `Invalid JSON: EOF while parsing a value at line 1 column 0` with
+  `input_value=''` — four different response models hit it, so it is not
+  schema-specific.
+- Reasoning tokens count against the provider's output budget, and **no
+  `max_tokens` is set anywhere in the client path** (`litellm_client.py` request
+  params: model, messages, temperature, timeout, max_retries, seed,
+  response_format). The deployment default decides how much room the answer has
+  after reasoning. At a 1200-token cap, 3 of 5 nonce-varied probes came back empty
+  with `finish_reason=length` (reasoning consumed 100% of the budget); one more
+  truncated at 311 bytes of partial JSON. Healthy calls measured 1,870–4,260
+  reasoning tokens; one completion finished naturally at 4,585 tokens
+  (`finish_reason=stop`); 26 default-budget probes at incident scale produced zero
+  empties.
+- The slow empties (43–131 s, deep hunt turns) fit exhaustion of an effective
+  ceiling. The fast empties (median 10.3 s, ~500–900 reasoning tokens) do not fit
+  it and remain unattributed — upstream behavior the shape probes could not
+  reproduce. Recording every failed call is the prerequisite for ever attributing
+  them; this change makes both classes visible and repairable, not explained.
+- The accounting blind spot is the client's order of operations:
+  `complete_structured` parses (`litellm_client.py:214`) before it builds the
+  invocation record (`:223`), so a parse failure propagates before any record
+  exists. Every empty-content call was unrecorded spend (~$0.28 by order estimate
+  from sibling calls of the same shape) — invisible to the usage endpoint and the
+  budget cap alike. The loop's running cost has the same hole: it accumulates
+  `response.estimated_cost` (`loop.py:911–913`), which a failed call never returns.
+- The repair path asks the model to fix JSON it never emitted: the generic
+  schema-repair feedback (`_render_schema_repair_feedback`, the
+  `_feedback/schema_repair` template) names a schema mismatch, not an empty reply.
+  The bound itself is enforced — `max_parse_retries=2` (`loop.py:412`), the
+  re-prompt without an iteration burn (`loop.py:682–689`), the `schema_rejected`
+  halt on exhaustion (`loop.py:661–681`); the `retry 3/2` log label counts failed
+  attempts, not retries remaining.
+
 ## Goals / Non-Goals
 
 **Goals:**
@@ -87,6 +126,14 @@ litellm 1.88.1 streaming facts (read from the installed package):
   abort and close it, and the failure is a timeout under the policy.
 - Usage is always recorded — provider usage or a marked estimate — so the budget cap
   never sees a phantom-free turn.
+- Every paid call leaves an invocation record marked with its outcome, so usage,
+  cost and the cap see calls that returned unusable content; the scan's usage totals
+  equal the sum of the recorded calls.
+- Every request carries an explicit output budget with headroom above the role's
+  reasoning distribution; a completion cut at it is the distinct, visible outcome
+  `truncated`.
+- An empty reply is repaired as itself — feedback that names the empty reply — on
+  the unchanged bounded parse-retry counter.
 
 **Non-Goals:**
 
@@ -98,6 +145,13 @@ litellm 1.88.1 streaming facts (read from the installed package):
   for non-streaming providers), no benchmark-specific code.
 - No reasoning capture beyond what aggregation carries; the reasoning channel's
   durable capture is a separate concern.
+- No attribution of the fast-empty sub-mode: its upstream sub-cause is not
+  attributable from the run's data, and this change does not claim it. Recording
+  every failed call (with its outcome and finish reason) is the prerequisite for a
+  later attribution.
+- No change to the generic schema-repair text for non-empty malformed output, and
+  no drop of `response_format`: the probes show structured output works when the
+  answer has room, and the prose failures are the alternative's own failure mode.
 
 ## Decisions
 
@@ -160,8 +214,11 @@ The client calls `litellm.completion(stream=True,
 stream_options={"include_usage": True}, ...)` and aggregates the collected chunks
 with `litellm.stream_chunk_builder(chunks, messages=..., model=...)`, whose result
 has the same `choices[0].message` / `usage` / `finish_reason` shape the client's
-`_content` / `_finish_reason` / `_usage_dict` helpers read today. The parse path,
-the invocation record, and the `ModelResponse` construction are unchanged.
+`_content` / `_finish_reason` / `_usage_dict` helpers read today. The parse path
+and the `ModelResponse` construction are unchanged; the invocation record is no
+longer built after a successful parse — it is built before parsing and marked with
+the call's outcome (see "Every call leaves a record, marked with its outcome"),
+because the parse-before-record order left every failed parse unrecorded.
 Aggregation is a module-level function so tests can drive it directly with fake
 chunks — that is the seam for the reasoning-order and tool-call-assembly scenarios.
 Rejected: hand-rolled delta assembly — it duplicates per-provider quirks litellm
@@ -230,7 +287,134 @@ fields, default `False`). The usage route's priced / unpriced / mixed classifica
 reads `estimated_cost` and is unchanged. Rejected: relying on
 `stream_chunk_builder`'s internal estimation alone — it estimates silently and
 falls back to 0 on counter failure, which is exactly the phantom-free turn the
-budget must never see.
+budget must never see. This provenance rule now applies to every returned response
+regardless of parse outcome: the record is built before parsing (below), so a
+failed parse is recorded spend, not a silent loss.
+
+### Every call leaves a record, marked with its outcome
+
+The invocation record is built from the returned response **before parsing** — all
+usage data is available at that point — and appended on every path: success, parse
+failure, empty content. The record carries `outcome`, a closed set: `parsed`,
+`empty_content`, `malformed`, `truncated`, `provider_error`. Precedence: a
+call-time raise is `provider_error`; `finish_reason=length` is `truncated` (the
+cause is known — the budget cut the completion, whether the content is empty or
+partial); empty content with any other finish reason is `empty_content`; non-empty
+content that fails parse or validation is `malformed`; a successful parse is
+`parsed`. The record also carries `finish_reason` and the `max_output_tokens` the
+request carried, so the operator distinguishes exhaustion (`length`) from the
+unattributed fast empties (`stop`) and sees the budget in force.
+
+A call-time failure (after the retry policy is exhausted) leaves a record marked
+`provider_error` with whatever usage is known: a marked estimate over the partial
+aggregated text when the stream produced chunks before the failure (the same
+heuristic as the usage decision above), zero counters when nothing arrived. One
+record per attempt: a timeout-retried turn carries two, and the timed-out attempt's
+partial spend is visible — the provider kept generating after the client cut the
+connection.
+
+The existing plumbing carries the records unchanged: activities pass
+`client.invocations` into their results, `persist_model_invocations`
+(`quarry_activities/model_cost.py`) saves each, and the usage route sums them with
+`summarize_model_cost` — no activity or endpoint change. For rows recorded before
+this change, `outcome` defaults to `parsed` (only successful calls were recorded),
+`finish_reason` and `max_output_tokens` default to `None`.
+
+Rejected: recording only successful calls and estimating failed spend separately —
+an estimate has no tokens to stand on once the response is discarded; the
+response's own usage chunk is the honest number.
+
+### An explicit output budget, with headroom for reasoning
+
+`DEFAULT_MAX_OUTPUT_TOKENS = 8192` lives in `quarry/schemas.py` beside the deadline
+constants. The setting `max_output_tokens` rides the same resolution path as the
+turn deadline: `ModelTier` / `RoleConfig` → `ModelPanelEntry` → the activity input
+→ `run_agent_loop(max_output_tokens=...)` → `ModelRequest.max_output_tokens` →
+litellm's `max_tokens` parameter. Every request carries it — there is no
+reasoning-model detection: the budget is a safety bound, not a target;
+non-reasoning roles never approach it, and a conditional setting would need
+per-provider detection the harness does not have. The budget rides both fallback
+shapes (unlike `response_format` / `stream_options`, it is not dropped on the
+unstructured shape — it is the bound, not an option); litellm maps it per provider
+as it does the other request parameters.
+
+Why 8192, from the measured figures: healthy calls reasoned 1,870–4,260 tokens,
+and the heaviest natural finish was 4,585 completion tokens. 8192 ≈ 1.8× that
+finish and leaves 3,932 tokens for the answer after the heaviest healthy reasoning
+— ~12× the largest observed answer (~325 content tokens). Reasoning that runs past
+the healthy range hits the cap and comes back truncated-and-marked instead of
+silently empty: the failure becomes visible, repairable, and bounded at 8192 output
+tokens per attempt rather than the deployment default (≥4.5k, unbounded above).
+It is a round power of two with headroom, not a value fitted to one run's worst
+case; the per-role override serves a role whose distribution differs.
+
+The budget bounds **completion tokens**: reasoning and content share it (provider
+semantics — at the 1200 cap, reasoning consumed 100% of it). The client cannot
+split it; the headroom is what guarantees the answer room after healthy reasoning.
+Tuning: once recording lands, a role's truncation rate is visible in its invocation
+records (`outcome=truncated`); an operator whose role truncates raises that role's
+budget. The default is the initial value from the measured distribution, not a
+permanent claim.
+
+Rejected: no cap (the status quo — the deployment default decides, and exhaustion
+is silent); a cap fitted to the incident's slow-empty tail — it would fund a
+pathological reasoning run that should be truncated and repaired, not paid for.
+
+### The running cost reads the records; the cap bounds repair too
+
+The loop's running total accumulates the estimated cost of the invocation records
+each call produced — read defensively from `client.invocations` (the same pattern
+as `last_model_invocation_id`), summing the records appended since the call
+started. This replaces the `response.estimated_cost` addition
+(`loop.py:911–913`) for clients that record; the record's cost equals the
+response's (`build_invocation` copies it), so there is no double count. A client
+that exposes no records keeps today's response-based addition (test fakes).
+`cost_per_iteration` is unchanged.
+
+Why: a failed call returns no response, so its cost never entered the running
+total — the cap undercounted by every failed call's spend. With the record built
+before parsing, the cost is there to read.
+
+The budget check also runs before each repair re-prompt (the parse-retry
+`continue` at `loop.py:689`): a failed call now carries cost, and a repair must not
+spend past the cap. Today's overshoot was bounded by one call's cost because
+failures cost nothing; a repair sub-loop makes up to `max_parse_retries + 1` paid
+calls, so the check at the re-prompt point keeps the cap a true bound. The halt is
+`budget_exceeded` — the existing stop reason; the partial-report path is unchanged.
+
+### Empty content is repaired as itself
+
+`EmptyModelContentError(ValueError)` lives in `quarry_models/types.py` — the shared
+contract module, with no litellm import, so the loop and the mock can catch and
+raise it without touching the provider SDK. The client raises it **after recording
+the invocation** when the reply carries no message content: `None`, the empty
+string, or whitespace-only. It is raised at the parse step, after dispatch — like
+today's `ValidationError` on empty text — so it never triggers the shape fallback
+(empty content is HTTP 200, not a call-time exception).
+
+The loop catches `(ValidationError, EmptyModelContentError)` in the same bounded
+parse-retry branch: the counter, the no-iteration-burn re-prompt, and the
+`schema_rejected` halt are unchanged. The feedback renderer branches on the
+exception type: empty content renders the new registry template
+`prompts/_feedback/empty_content.1.0.0.j2` (prompt text lives in the template,
+ADR-019), naming the empty reply and directing the model to put the JSON answer in
+the message content rather than the reasoning; non-empty malformed output keeps the
+generic schema-repair template. The warning log line names the empty case so the
+operator sees it as its own class.
+
+Marker and feedback are orthogonal: an empty reply with `finish_reason=length` is
+recorded `truncated` (the budget cut it) and still gets the empty-reply feedback —
+the model cannot raise its own budget; the operator reads the marker and tunes the
+role's budget.
+
+Build-order safety: until this decision's build group lands, the client keeps
+raising `ValidationError` for empty content (recording the outcome first), so no
+intermediate group regresses the repair behavior; the exception and the loop catch
+land together.
+
+Rejected: subclassing pydantic's `ValidationError` (a Rust-backed class, not
+subclassable); a marker attribute on the exception the loop inspects (a hidden
+contract — an explicit type is the auditable seam).
 
 ### Mid-stream non-timeout errors propagate; deadline failures are timeouts
 
@@ -244,7 +428,9 @@ are the exception: they are timeouts under the policy above.
 
 One `model_call` log line per successful turn carrying the `ModelInvocation` id
 (the invocation now also carries `usage_estimated`); failed turns emit no
-`model_call` line, as today. The `ModelClient` protocol and `MockModelClient` are
+`model_call` line, as today — but they now leave an invocation record marked with
+their outcome, so a failed call is visible in the usage accounting even though the
+log shape is unchanged. The `ModelClient` protocol and `MockModelClient` are
 unchanged. The LiteLLM client's tests move to streaming fakes — a fake
 `litellm.completion` returning a chunk iterator — which is the seam every streaming
 scenario drives; the loop's tests keep `MockModelClient`.
@@ -269,6 +455,25 @@ scenario drives; the loop's tests keep `MockModelClient`.
 - `stream_chunk_builder` is a public but version-sensitive API; the lock pins
   litellm 1.88.1 and this design cites the exact files, so a dependency bump
   re-verifies the aggregation contract against the new installed source.
+- The 8192 default can truncate a legitimately long reasoning turn: the completion
+  comes back `truncated` (empty or partial), the repair path re-prompts, and the
+  record shows the class. That is the designed behavior — visible and bounded
+  rather than silent — and the per-role override raises the budget for a role whose
+  measured distribution needs it. The truncation rate in the records is the tuning
+  signal.
+- Zero-token `provider_error` records enter the usage route's priced / unpriced /
+  mixed classification: a call that failed before any token arrived is recorded at
+  zero cost (priced where the model has pricing). That is honest — the attempt
+  happened and nothing is known to have been billed — and it makes retry storms
+  visible instead of invisible.
+- The pre-re-prompt budget check can halt a repair mid-way with `budget_exceeded`
+  where the pre-change loop would have re-prompted: the cap is a hard limit, and
+  failed calls now carry their real cost. The graceful-halt and partial-report path
+  is unchanged.
+- The fast-empty sub-mode stays unattributed: recording makes it visible (outcome,
+  finish reason, latency) and the empty-reply repair gives it a recovery path, but
+  no claim is made about its upstream sub-cause. Attribution is a later question
+  the records now make answerable.
 
 ## Open Questions
 

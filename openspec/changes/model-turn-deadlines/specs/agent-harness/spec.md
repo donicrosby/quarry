@@ -99,3 +99,69 @@ never a hang, never a leaked connection.
 - **WHEN** a deadline fires
 - **THEN** the failure is a timeout under the retry policy — one doubled retry,
   then the iteration burn
+
+### Requirement: Every request carries an explicit output budget
+
+Every model request SHALL carry an explicit output budget (`max_tokens` on the
+wire), resolved per role in the existing shape from a named setting whose shared
+default leaves headroom above the role's reasoning distribution. The budget SHALL
+be recorded on the invocation record, and a completion cut at the budget
+(`finish_reason=length`) SHALL carry the distinct outcome marker `truncated`.
+
+#### Scenario: A request without an override carries the default
+
+- **WHEN** a role configures no output budget (a fake `litellm.completion`
+  capturing the request params)
+- **THEN** the request carries `max_tokens` equal to the shared default
+  `DEFAULT_MAX_OUTPUT_TOKENS` (8192), and the invocation record carries the same
+  budget
+
+#### Scenario: A per-role override replaces the default
+
+- **WHEN** the role sets an explicit output budget
+- **THEN** the request carries that value, resolved in the same per-role shape as
+  the turn deadline
+
+#### Scenario: Reasoning that exhausts the budget is never unrecorded
+
+- **WHEN** a reasoning-heavy turn runs under the default budget (a fake whose
+  reasoning usage sits within, then above, the budget)
+- **THEN** the turn returns complete-and-parsed when the completion finishes
+  within the budget, or truncated-and-marked when the provider cuts it at the
+  budget (`finish_reason=length`, empty or partial content); either way the
+  invocation record carries the budget, the tokens and cost, and the outcome —
+  never an unrecorded call
+
+#### Scenario: Truncation is its own class, not an unknown parse failure
+
+- **WHEN** a response with `finish_reason=length` fails to parse
+- **THEN** its record's outcome is `truncated` with the finish reason recorded,
+  never `malformed` of unknown cause
+
+### Requirement: Empty content is its own repair case
+
+When a provider reply carries no message content, the loop SHALL re-prompt with
+feedback that names the empty reply and directs the model to put the JSON answer
+in the message content rather than the reasoning, instead of the generic
+schema-repair text. The repair SHALL use the same bounded parse-retry counter as
+other parse failures, unchanged in count, halting `schema_rejected` on exhaustion.
+
+#### Scenario: An empty first answer followed by a valid one
+
+- **WHEN** the first call returns empty content and the next returns schema-valid
+  JSON (a fake client counted)
+- **THEN** exactly one repair re-prompt happens without advancing the iteration
+  counter, and its feedback is the prompt registry's empty-content template
+  naming the empty reply
+
+#### Scenario: The retry counter stays bounded
+
+- **WHEN** every call returns empty content
+- **THEN** the loop re-prompts exactly `max_parse_retries` times (the pre-change
+  bound, 2) and halts `schema_rejected` — the empty case adds no retries
+
+#### Scenario: A truncated empty reply is marked and repaired
+
+- **WHEN** the reply is empty with `finish_reason=length`
+- **THEN** the invocation record's outcome is `truncated`, and the repair
+  feedback still names the empty reply
