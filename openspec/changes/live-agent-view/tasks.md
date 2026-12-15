@@ -35,9 +35,9 @@
 
 ## 6. Review
 
-- [ ] 6.1 Independent review of the capture passes
-- [ ] 6.2 Independent review of the feed passes
-- [ ] 6.3 Independent review of the view passes
+- [x] 6.1 Independent review of the capture passes
+- [x] 6.2 Independent review of the feed passes
+- [x] 6.3 Independent review of the view passes
 
 ## 7. Archive
 
