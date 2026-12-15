@@ -519,18 +519,17 @@ async def _task_client(client_factory: ScanClientFactory) -> AsyncGenerator[Any,
 
     A real ``QuarryClient`` owns one httpx transport, which binds to the first
     loop that uses it and cannot be reused from another: the client is entered
-    and closed inside the task's single loop. A fake client has no context
-    manager protocol; it is yielded as-is and closed only when it has ``aclose``.
+    and closed inside the task's single loop, and a close failure is logged
+    rather than raised over the task's outcome. A fake client without a context
+    manager protocol is yielded as-is and closed only when it has ``aclose``.
     """
     client = client_factory()
-    if not hasattr(client, "__aenter__"):
-        try:
-            yield client
-        finally:
-            await _close_client(client)
-        return
-    async with client:
+    if hasattr(client, "__aenter__"):
+        client = await _await(client.__aenter__())
+    try:
         yield client
+    finally:
+        await _close_client(client)
 
 
 async def _close_client(client: Any) -> None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import subprocess
 import tarfile
 import threading
@@ -186,6 +187,7 @@ class _ScanApiHandler(BaseHTTPRequestHandler):
             self._send_json({"scan_id": "scan-1", "status": "RUNNING"})
             return
         self.send_response(404)
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib method name
@@ -199,6 +201,7 @@ class _ScanApiHandler(BaseHTTPRequestHandler):
             self._send_json([])
         else:
             self.send_response(404)
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
@@ -236,6 +239,43 @@ def test_a_real_client_waits_for_a_scan_on_one_event_loop(
     assert outcome.solved is False
     assert posted_bodies[0]["benchmark"] is True
     assert posted_bodies[0]["benchmark_label"] == task.task_id
+
+
+class _FailingCloseClient(QuarryClient):
+    """A real client whose close raises after its transport has shut down."""
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+        raise RuntimeError("transport close failed")
+
+
+def test_a_failing_client_close_does_not_change_the_task_outcome(
+    tmp_path: Path,
+    scan_api_server: tuple[str, list[dict[str, Any]]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A real client's close is guarded like a fake's: logged, never raised."""
+    base_url, _posted_bodies = scan_api_server
+    task = load_manifest(FIXTURE)[0]
+    client = _FailingCloseClient(base_url=base_url)
+
+    with caplog.at_level(logging.DEBUG, logger="quarry_benchmark.runner"):
+        result = _run(task, client, tmp_path)
+
+    outcome = result.tasks[0]
+    assert outcome.error is None, outcome.error
+    assert outcome.scan_id == "scan-1"
+    assert outcome.solved is False
+    close_records = [
+        record
+        for record in caplog.records
+        if record.name == "quarry_benchmark.runner"
+        and "closing the scan client failed" in record.getMessage()
+    ]
+    assert len(close_records) == 1
+    exc_info = close_records[0].exc_info
+    assert exc_info is not None
+    assert isinstance(exc_info[1], RuntimeError)
 
 
 def _finding(
