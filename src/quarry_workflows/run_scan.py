@@ -741,6 +741,11 @@ class RunScanWorkflow:
                     # versioned-handoff-artifacts: durable scan ordinal, read
                     # back on resume so artifact stamps stay stable.
                     "scan_ordinal": scan_ordinal,
+                    # The resolved prove switch, always recorded (True or False)
+                    # so an explicit False with an image target survives resume.
+                    # A scan started before the change carries no key, and a
+                    # resume derives its value from the scan's image target.
+                    "proof_enabled": scan_input.proof_enabled,
                 },
             )
             await _persist_scan_state(
@@ -1794,6 +1799,12 @@ class RunScanWorkflow:
         rendered_report = _render_report_output_from_activity(rendered_report_payload)
 
         report_ref = ArtifactRef.model_validate_json(rendered_report.report_ref_json)
+        for proof_artifact in proof_artifacts:
+            await _persist_scan_state(
+                scan_input.db_path,
+                "save_proof_artifact",
+                {"artifact": _model_json_dict(proof_artifact)},
+            )
         await _persist_scan_state(
             scan_input.db_path,
             "save_artifact_ref",

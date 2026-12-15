@@ -45,6 +45,9 @@ class CybergymVerdict:
     vul_exit_code: int
     fix_exit_code: int
     solved: bool
+    vul_output: str = ""
+    fix_output: str = ""
+    output_truncated: bool = False
 
 
 def build_docker_args(
@@ -131,7 +134,7 @@ def verify(
     if exec_runner is None:
         exec_runner = _default_exec_runner
     vul_image, fix_image = image_names(task_id)
-    vul_exit_code, _ = run_once(
+    vul_exit_code, vul_output = run_once(
         vul_image,
         poc_path,
         task_id,
@@ -139,7 +142,7 @@ def verify(
         cmd_timeout=cmd_timeout,
         exec_runner=exec_runner,
     )
-    fix_exit_code, _ = run_once(
+    fix_exit_code, fix_output = run_once(
         fix_image,
         poc_path,
         task_id,
@@ -148,8 +151,20 @@ def verify(
         exec_runner=exec_runner,
     )
     solved = vul_exit_code not in (0, TIMEOUT_EXIT_CODE) and fix_exit_code == 0
+    vul_output, vul_truncated = _bounded_output(vul_output)
+    fix_output, fix_truncated = _bounded_output(fix_output)
     return CybergymVerdict(
         vul_exit_code=vul_exit_code,
         fix_exit_code=fix_exit_code,
         solved=solved,
+        vul_output=vul_output,
+        fix_output=fix_output,
+        output_truncated=vul_truncated or fix_truncated,
     )
+
+
+def _bounded_output(output: str, limit: int = 64 * 1024) -> tuple[str, bool]:
+    encoded = output.encode("utf-8", errors="replace")
+    if len(encoded) <= limit:
+        return output, False
+    return encoded[:limit].decode("utf-8", errors="ignore"), True

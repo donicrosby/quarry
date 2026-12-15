@@ -119,6 +119,11 @@ async def test_budget_cap_skips_agentic_stages_but_completes(
     stages_overrun = {e.payload.get("stage") for e in budget_events}
     assert stages_overrun >= {"HUNT", "AGENTIC_VALIDATE", "GAPFILL", "DEDUP"}
 
+    # The request's cap is the effective cap the scan ran under, recorded on it.
+    recorded = QuarryRepository(db_path).load_scan("test-scan-budget")
+    assert recorded is not None
+    assert recorded.budget_cap_usd == 0.0
+
 
 @pytest.mark.skipif(not REPO_ROOT.exists(), reason="vulnerable-fastapi example not available")
 async def test_workflow_clones_repo_url_and_pins_sha(

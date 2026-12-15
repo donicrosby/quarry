@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 from httpx import ASGITransport
 
@@ -279,6 +282,68 @@ async def test_resume_scan_posts_resume_request(client_context: ClientTestContex
     assert scan_input.activity_max_attempts == load_quarry_config().retry.max_attempts
 
 
+async def test_start_scan_threads_budget_cap_and_operator_brief(
+    client_context: ClientTestContext,
+) -> None:
+    """The per-scan cap and the operator brief travel on the wire to the workflow."""
+    from quarry.schemas import BriefDocument
+
+    response = await client_context.client.start_scan(
+        repo_path="/tmp/example-repo",
+        benchmark=True,
+        budget_cap_usd=0.75,
+        operator_brief=[BriefDocument(name="description.txt", text="a crash in parse()")],
+    )
+
+    assert response["status"] == "RUNNING"
+    scan_input = client_context.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.budget_cap_usd == 0.75
+    assert scan_input.benchmark is True
+    assert [document.name for document in scan_input.operator_brief] == ["description.txt"]
+
+
+async def test_get_scan_proofs_and_usage_read_through_the_api(
+    client_context: ClientTestContext,
+) -> None:
+    from quarry.schemas import ArtifactKind, ArtifactRef, ProofArtifact, RedactionStatus
+
+    seed_scan_database(client_context.db_path)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    QuarryRepository(client_context.db_path).save_proof_artifact(
+        ProofArtifact(
+            id="proof-1",
+            scan_id="scan-1",
+            candidate_finding_id="candidate-1",
+            final_finding_id="final-1",
+            proof_type="crash_input",
+            description="the harness crashed",
+            evidence_refs=[
+                ArtifactRef(
+                    id="input-1",
+                    uri="file:///tmp/input",
+                    kind=ArtifactKind.TARGET_INPUT,
+                    content_type="application/octet-stream",
+                    sha256="b" * 64,
+                    size_bytes=4,
+                    redaction_status=RedactionStatus.NOT_REQUIRED,
+                    created_at=now,
+                )
+            ],
+            redaction_status=RedactionStatus.NOT_REQUIRED,
+            created_at=now,
+        )
+    )
+
+    proofs = await client_context.client.get_scan_proofs("scan-1")
+    usage = await client_context.client.get_scan_usage("scan-1")
+
+    assert [proof.id for proof in proofs] == ["proof-1"]
+    assert proofs[0].evidence_refs[0].sha256 == "b" * 64
+    assert usage["pricing"] == "unpriced"
+    assert usage["total_cost"] is None
+
+
 async def test_get_findings_returns_finding_models(client_context: ClientTestContext) -> None:
     seed_scan_database(client_context.db_path, include_findings=True)
 
@@ -346,3 +411,25 @@ def seed_scan_database(
                 created_at=now,
             )
         )
+
+
+async def test_the_client_serializes_proof_enabled_only_when_explicitly_set() -> None:
+    """scan-orchestration › A started scan may enable the prove loop: the field
+    is sent only when explicitly set (True or False); unset (None) omits it so
+    the server derives the default from the image target."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(201, json={"scan_id": "s", "status": "RUNNING"})
+
+    async with QuarryClient(
+        base_url="http://test", transport=httpx.MockTransport(handler)
+    ) as client:
+        await client.start_scan(repo_path="/repo")
+        await client.start_scan(repo_path="/repo", proof_enabled=False)
+        await client.start_scan(repo_path="/repo", proof_enabled=True)
+
+    assert "proof_enabled" not in bodies[0]
+    assert bodies[1]["proof_enabled"] is False
+    assert bodies[2]["proof_enabled"] is True

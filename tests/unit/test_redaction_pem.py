@@ -61,11 +61,11 @@ _CHILD = textwrap.dedent(
     else:
         raise SystemExit(f"unknown case {case}")
 
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     signal.alarm(30)
     res = R.Scrubber().scrub(body)
     signal.alarm(0)
-    print(f"ELAPSED {time.perf_counter() - t0:.4f} hits={res.hits}", flush=True)
+    print(f"ELAPSED {time.process_time() - t0:.4f} hits={res.hits}", flush=True)
     """
 )
 
@@ -96,8 +96,14 @@ def _run_child(case: str, size: int) -> tuple[float, int]:
 
 def test_begin_without_end_body_is_linear_not_quadratic() -> None:
     """512 KB of BEGIN-without-END must scrub in linear time, not scan-to-EOF²."""
-    small_s, _ = _run_child("repeat", 128 * 1024)
-    large_s, hits = _run_child("repeat", 512 * 1024)
+    # Measure CPU time, not wall-clock: under a CPU quota (e.g. four busy-loop
+    # burners on two cores), cgroup throttling freezes every process for the rest
+    # of each period, systematically inflating the large sample's wall-clock
+    # while the small one slips between freezes. CPU time excludes those freezes
+    # and measures the algorithm's work. Minimum of three child runs per size
+    # discards a one-off scheduling hiccup.
+    small_s, _ = min((_run_child("repeat", 128 * 1024) for _ in range(3)), key=lambda r: r[0])
+    large_s, hits = min((_run_child("repeat", 512 * 1024) for _ in range(3)), key=lambda r: r[0])
     assert hits == 0  # no complete PEM block → nothing to redact, body survives
     assert large_s < _CEILING_S, f"512 KB scrub took {large_s:.2f}s"
     # 4x the input; linear ~4x, quadratic ~16x. Floor the small sample so a

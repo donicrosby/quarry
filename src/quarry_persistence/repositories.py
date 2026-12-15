@@ -15,6 +15,7 @@ from quarry.schemas import (
     FinalFinding,
     IntegrationRun,
     ModelInvocation,
+    ProofArtifact,
     Report,
     Scan,
     ScanManifest,
@@ -181,6 +182,14 @@ class AgentTaskRecord(Base):
     round_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     source: Mapped[str] = mapped_column(String, nullable=False, default="recon")
     task_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ProofArtifactRecord(Base):
+    __tablename__ = "proof_artifacts"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    scan_id: Mapped[str] = mapped_column(String, ForeignKey("scans.id"), nullable=False)
+    artifact_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 @dataclass(frozen=True)
@@ -542,6 +551,25 @@ class QuarryRepository:
                 ModelInvocation.model_validate_json(record.invocation_json) for record in records
             ]
 
+    def save_proof_artifact(self, artifact: ProofArtifact) -> None:
+        with session_scope(self.engine) as session:
+            session.merge(
+                ProofArtifactRecord(
+                    id=artifact.id,
+                    scan_id=artifact.scan_id,
+                    artifact_json=artifact.model_dump_json(),
+                )
+            )
+
+    def load_proof_artifacts(self, scan_id: str) -> list[ProofArtifact]:
+        with session_scope(self.engine) as session:
+            records = session.scalars(
+                select(ProofArtifactRecord)
+                .where(ProofArtifactRecord.scan_id == scan_id)
+                .order_by(ProofArtifactRecord.id)
+            ).all()
+            return [ProofArtifact.model_validate_json(record.artifact_json) for record in records]
+
     def list_scan_summaries(self) -> list[ScanSummary]:
         with session_scope(self.engine) as session:
             records = session.scalars(
@@ -576,6 +604,7 @@ class QuarryRepository:
                 ArchitectureDocRecord,
                 ToolInvocationRecord,
                 ModelInvocationRecord,
+                ProofArtifactRecord,
             ):
                 session.query(model).filter_by(scan_id=scan_id).delete()
             session.query(ScanRecord).filter(ScanRecord.id == scan_id).delete()

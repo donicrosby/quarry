@@ -15,9 +15,14 @@ from httpx import ASGITransport, AsyncClient
 from quarry.config import QuarrySettings
 from quarry.panel_config import load_quarry_config
 from quarry.schemas import (
+    ArtifactKind,
+    ArtifactRef,
     CandidateFinding,
     FinalFinding,
     ImageTargetSpec,
+    ModelInvocation,
+    ProofArtifact,
+    RedactionStatus,
     Scan,
     ScanStatus,
     Severity,
@@ -28,6 +33,7 @@ from quarry.schemas import (
 from quarry_activities.inputs import RunDiffScanInput
 from quarry_persistence import QuarryRepository
 from quarry_server.app import create_app
+from quarry_server.schemas import StartScanRequest
 from quarry_workflows.run_scan import RunScanInput
 
 
@@ -118,6 +124,154 @@ async def test_start_scan_starts_temporal_workflow(scan_api: ScanApiTestContext)
     assert isinstance(scan_input.panel_entries, list)
 
 
+async def test_start_scan_budget_override_is_passed_to_workflow(
+    scan_api: ScanApiTestContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = load_quarry_config()
+    monkeypatch.setattr("quarry_server.routers.scans.load_quarry_config", lambda: configured)
+
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "budget_cap_usd": 0.25},
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.budget_cap_usd == 0.25
+
+
+async def test_start_scan_absent_budget_keeps_the_configured_default(
+    scan_api: ScanApiTestContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = load_quarry_config()
+    monkeypatch.setattr(
+        "quarry_server.routers.scans.load_quarry_config",
+        lambda: configured.model_copy(
+            update={"budget": configured.budget.model_copy(update={"max_cost_per_scan_usd": 1.75})}
+        ),
+    )
+
+    response = await scan_api.client.post("/scans", json={"repo_path": "/tmp/example-repo"})
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.budget_cap_usd == 1.75
+
+
+async def test_start_scan_negative_budget_is_rejected_before_workflow(
+    scan_api: ScanApiTestContext,
+) -> None:
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "budget_cap_usd": -0.01},
+    )
+
+    assert response.status_code == 422
+    assert "budget_cap_usd" in response.text
+    assert scan_api.temporal_client.started_workflows == []
+
+
+async def test_resume_scan_restores_recorded_budget_cap(
+    scan_api: ScanApiTestContext,
+) -> None:
+    now = datetime.now(UTC)
+    repository = QuarryRepository(scan_api.db_path)
+    target = Target(
+        id="target-budget",
+        workspace_id="local",
+        repo_path="/tmp/example-repo",
+        created_at=now,
+    )
+    scan = Scan(
+        id="scan-budget-resume",
+        workspace_id="local",
+        target_id=target.id,
+        requested_by="local-user",
+        profile=local_scan_profile(),
+        status=ScanStatus.FAILED,
+        budget_cap_usd=0.25,
+        metadata={"repo_path": target.repo_path},
+        created_at=now,
+    )
+    repository.create_scan(scan, target)
+
+    response = await scan_api.client.post(f"/scans/{scan.id}/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.budget_cap_usd == 0.25
+
+
+async def test_resume_restores_the_recorded_proof_flag(scan_api: ScanApiTestContext) -> None:
+    """scan-orchestration › A resumed run keeps the recorded choice over derivation (on)."""
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        metadata={"proof_enabled": True},
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is True
+
+
+async def test_resume_restores_a_recorded_false_over_an_image_target(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """scan-orchestration › A resumed run keeps the recorded choice over derivation (off)."""
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        image_target=ImageTargetSpec(**_IMAGE_TARGET_KWARGS),
+        metadata={"proof_enabled": False},
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is False
+
+
+async def test_resume_of_a_scan_recorded_without_the_flag_derives_on_from_its_image_target(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """scan-orchestration › A scan recorded without the value derives on from its image target."""
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        image_target=ImageTargetSpec(**_IMAGE_TARGET_KWARGS),
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is True
+
+
+async def test_resume_of_a_scan_recorded_without_the_flag_or_image_target_derives_off(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """A scan recorded before the change carries no key; without an image target it stays off."""
+    seed_scan_database(scan_api.db_path, status=ScanStatus.CANCELLED)
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is False
+
+
 async def test_start_scan_survives_directory_shaped_config_candidate(
     scan_api: ScanApiTestContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -193,6 +347,74 @@ async def test_start_scan_label_slugging_to_nothing_falls_back(
     assert response.status_code == 201
     scan_id = response.json()["scan_id"]
     assert scan_api.temporal_client.started_workflows[0].workflow_id == f"quarry-test-{scan_id}"
+
+
+def test_the_start_request_leaves_proof_unset_and_accepts_overrides() -> None:
+    """scan-orchestration › A started scan may enable the prove loop: the request
+    schema carries a tri-state flag — unset (None) derives from the image target,
+    and an explicit True or False is accepted as an override."""
+    assert StartScanRequest(repo_path="/tmp/example-repo").proof_enabled is None
+    for flag in (True, False):
+        request = StartScanRequest(repo_path="/tmp/example-repo", proof_enabled=flag)
+        assert request.proof_enabled is flag
+
+
+async def test_start_scan_passes_proof_enabled_into_the_run(scan_api: ScanApiTestContext) -> None:
+    """scan-orchestration › An explicit true without an image target runs PROVE:
+    the flag reaches the started input (the run records it on the scan row it creates)."""
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "proof_enabled": True},
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is True
+
+
+async def test_start_scan_without_the_flag_or_image_target_derives_proof_off(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """scan-orchestration › An unset flag without an image target derives proof off."""
+    response = await scan_api.client.post("/scans", json={"repo_path": "/tmp/example-repo"})
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is False
+
+
+async def test_an_unset_flag_with_an_image_target_derives_proof_on(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """scan-orchestration › An unset flag with an image target derives proof on."""
+    response = await scan_api.client.post(
+        "/scans",
+        json={"repo_path": "/tmp/example-repo", "image_target": _IMAGE_TARGET_KWARGS},
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is True
+
+
+async def test_an_explicit_false_overrides_an_image_target(scan_api: ScanApiTestContext) -> None:
+    """scan-orchestration › An explicit false overrides an image target."""
+    response = await scan_api.client.post(
+        "/scans",
+        json={
+            "repo_path": "/tmp/example-repo",
+            "image_target": _IMAGE_TARGET_KWARGS,
+            "proof_enabled": False,
+        },
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is False
 
 
 async def test_resume_scan_starts_temporal_workflow(scan_api: ScanApiTestContext) -> None:
@@ -463,6 +685,146 @@ async def test_get_findings_returns_404_for_unknown_scan(scan_api: ScanApiTestCo
     response = await scan_api.client.get("/scans/missing/findings")
 
     assert response.status_code == 404
+
+
+async def test_scan_usage_reports_priced_unpriced_and_mixed(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+    repository = QuarryRepository(scan_api.db_path)
+    now = datetime.now(UTC)
+    for invocation_id, cost in (("priced", 0.25), ("unpriced", None)):
+        repository.save_model_invocation(
+            ModelInvocation(
+                id=invocation_id,
+                scan_id="scan-1",
+                workspace_id="local",
+                task_name="test",
+                role="hunt",
+                provider="mock",
+                model="mock/model",
+                token_input=10,
+                token_output=5,
+                estimated_cost=cost,
+                created_at=now,
+            )
+        )
+
+    response = await scan_api.client.get("/scans/scan-1/usage")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "calls": 2,
+        "total_input_tokens": 20,
+        "total_output_tokens": 10,
+        "total_cost": 0.25,
+        "pricing": "mixed",
+        "rows": [
+            {
+                "role": "hunt",
+                "model": "mock/model",
+                "calls": 2,
+                "input": 20,
+                "output": 10,
+                "cost": 0.25,
+                "priced": True,
+            }
+        ],
+    }
+
+
+async def test_scan_usage_marks_all_priced_invocations(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+    repository = QuarryRepository(scan_api.db_path)
+    now = datetime.now(UTC)
+    for invocation_id, cost in (("priced-one", 0.25), ("priced-two", 0.5)):
+        repository.save_model_invocation(
+            ModelInvocation(
+                id=invocation_id,
+                scan_id="scan-1",
+                workspace_id="local",
+                task_name="test",
+                role="hunt",
+                provider="mock",
+                model="mock/model",
+                token_input=10,
+                token_output=5,
+                estimated_cost=cost,
+                created_at=now,
+            )
+        )
+
+    response = await scan_api.client.get("/scans/scan-1/usage")
+
+    assert response.status_code == 200
+    assert response.json()["pricing"] == "priced"
+    assert response.json()["total_cost"] == 0.75
+
+
+async def test_scan_usage_marks_empty_invocations_unpriced(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+
+    response = await scan_api.client.get("/scans/scan-1/usage")
+
+    assert response.status_code == 200
+    assert response.json()["total_cost"] is None
+    assert response.json()["pricing"] == "unpriced"
+
+
+async def test_scan_usage_unknown_scan_is_not_found(scan_api: ScanApiTestContext) -> None:
+    response = await scan_api.client.get("/scans/missing/usage")
+
+    assert response.status_code == 404
+
+
+async def test_scan_proofs_persist_and_delete_with_scan(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+    repository = QuarryRepository(scan_api.db_path)
+    now = datetime.now(UTC)
+    ref = ArtifactRef(
+        id="input-1",
+        uri="file:///tmp/input",
+        kind=ArtifactKind.TARGET_INPUT,
+        content_type="application/octet-stream",
+        sha256="a" * 64,
+        size_bytes=5,
+        redaction_status=RedactionStatus.NOT_REQUIRED,
+        created_at=now,
+    )
+    proof = ProofArtifact(
+        id="proof-1",
+        scan_id="scan-1",
+        candidate_finding_id="candidate-1",
+        final_finding_id="final-1",
+        proof_type="crash_input",
+        description="crashed",
+        evidence_refs=[ref],
+        redaction_status=RedactionStatus.NOT_REQUIRED,
+        created_at=now,
+    )
+    repository.save_proof_artifact(proof)
+
+    response = await scan_api.client.get("/scans/scan-1/proofs")
+
+    assert response.status_code == 200
+    assert response.json()[0]["id"] == "proof-1"
+    assert response.json()[0]["evidence_refs"][0]["sha256"] == "a" * 64
+    # A fresh repository over the same database is a post-restart read: the proof
+    # row is durable scan state, not workflow memory.
+    restarted = QuarryRepository(scan_api.db_path).load_proof_artifacts("scan-1")
+    assert [proof.id for proof in restarted] == ["proof-1"]
+    assert restarted[0].evidence_refs[0].sha256 == "a" * 64
+    repository.delete_scan("scan-1")
+    assert repository.load_proof_artifacts("scan-1") == []
+
+
+async def test_scan_proofs_empty_and_unknown(scan_api: ScanApiTestContext) -> None:
+    seed_scan_database(scan_api.db_path)
+
+    empty_response = await scan_api.client.get("/scans/scan-1/proofs")
+    missing_response = await scan_api.client.get("/scans/missing/proofs")
+
+    assert empty_response.status_code == 200
+    assert empty_response.json() == []
+    assert missing_response.status_code == 404
 
 
 def seed_scan_database(

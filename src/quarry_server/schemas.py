@@ -36,6 +36,11 @@ class StartScanRequest(BaseModel):
     # target_url presence alone must NOT enable live validation.
     dynamic_validation_enabled: bool = False
     live_prove_enabled: bool = False
+    # When True, run the agentic PROVE stage after AGENTIC_VALIDATE — for a scan
+    # that names an image target, the crash-input loop over that target. Unset
+    # (None, the default) derives from the image target: on when the request
+    # names one, off otherwise; an explicit True or False overrides both ways.
+    proof_enabled: bool | None = None
     # AuthProfileSet serialized as JSON; None = unauthenticated.
     auth_profiles_json: str | None = None
     # True for benchmark scoring runs: forces integrations off (no lifecycle
@@ -45,6 +50,8 @@ class StartScanRequest(BaseModel):
     # workflow id `quarry-test-{label}-{scan id}`; ignored unless `benchmark` is
     # true, and a missing or unusable label falls back to `quarry-test-{scan id}`.
     benchmark_label: str | None = None
+    budget_cap_usd: float | None = Field(default=None, ge=0)
+
     # Optional client-provided context-injector allowlist. When non-None the
     # server uses it as the scan's active plugin list, overriding quarry.toml
     # scan_defaults.plugins_active; None falls back to the toml default

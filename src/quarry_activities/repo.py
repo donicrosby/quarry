@@ -231,6 +231,15 @@ def persist_scan_state(input: PersistScanStateInput | dict[str, str]) -> object:
                 invocation.model_dump(mode="json")
                 for invocation in repository.load_model_invocations(payload["scan_id"])
             ]
+        case "save_proof_artifact":
+            from quarry.schemas import ProofArtifact
+
+            repository.save_proof_artifact(ProofArtifact.model_validate(payload["artifact"]))
+        case "load_proof_artifacts":
+            return [
+                proof.model_dump(mode="json")
+                for proof in repository.load_proof_artifacts(payload["scan_id"])
+            ]
         case "save_agent_task":
             # Real persistence (ADR-D3 round-resume, cruft-purge 2.2): the
             # coverage loop's re-queue tasks must survive a crash so a resume

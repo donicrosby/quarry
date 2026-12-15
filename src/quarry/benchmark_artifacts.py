@@ -61,6 +61,19 @@ class TaskOutcome(BaseModel):
     output_tokens: int = 0
     wall_clock_seconds: float = 0.0
     error: str | None = None
+    scan_id: str | None = None
+    proof_artifact_id: str | None = None
+    proof_sha256: str | None = None
+    pricing_status: str | None = None
+    vul_output: str | None = None
+    fix_output: str | None = None
+    output_truncated: bool = False
+    reused: bool = False
+    producing_run_id: str | None = None
+    # True when the scan's own usage reached the cap it ran under. Derived from
+    # the scan's cost against its recorded cap: an unpriced scan has no known
+    # spend and never reads as budget-stopped.
+    budget_stopped: bool = False
 
     @field_validator("task_id")
     @classmethod

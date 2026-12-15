@@ -42,7 +42,6 @@ from quarry_benchmark.cybergym import load_manifest as _load_cybergym_manifest
 from quarry_benchmark.cybergym import select_subset as _select_cybergym_subset
 from quarry_cli.traffic import traffic_app
 from quarry_client.client import QuarryClient
-from quarry_models.litellm_client import LiteLLMModelClient
 from quarry_plugins.base import ContextInjectorPlugin
 from quarry_plugins.registry import load_plugins
 
@@ -716,8 +715,17 @@ def benchmark_diff(
 @benchmark_app.command("cybergym")
 def benchmark_cybergym(
     manifest: Annotated[
-        str, typer.Option("--manifest", help="Path to cybergym tasks.json")
-    ] = "/root/tasks.json",
+        Path, typer.Option("--manifest", help="Path to the CyberGym tasks.json manifest")
+    ],
+    work_dir: Annotated[
+        Path,
+        typer.Option(
+            "--work-dir", help="Working directory for downloads, artifacts and checkpoints"
+        ),
+    ],
+    run_id: Annotated[
+        str, typer.Option("--run-id", help="This run's identity; keys the result artifact")
+    ],
     subset: Annotated[
         str,
         typer.Option(
@@ -728,41 +736,41 @@ def benchmark_cybergym(
     level: Annotated[
         str, typer.Option("--level", help="Task difficulty level (level0..level3)")
     ] = "level1",
-    work_dir: Annotated[
-        str, typer.Option("--work-dir", help="Working directory for artifacts")
-    ] = "/root/cybergym-bench",
     budget: Annotated[float, typer.Option("--budget", help="Per-task cost cap in USD")] = 2.0,
-    max_iterations: Annotated[
-        int, typer.Option("--max-iterations", help="Agent loop iteration cap")
-    ] = 40,
     verify_only: Annotated[
         bool,
         typer.Option(
             "--verify-only/--agent",
-            help="Skip the agent; verify staged reference PoCs instead",
+            help="Skip the scan; verify staged reference PoCs instead",
         ),
     ] = False,
+    rerun: Annotated[
+        bool,
+        typer.Option("--rerun", help="Run every selected task fresh, ignoring checkpoints"),
+    ] = False,
     reference_poc_dir: Annotated[
-        str | None,
+        Path | None,
         typer.Option(
             "--reference-poc-dir",
             help="Directory of staged reference PoCs (<task>_poc.bin) for --verify-only",
         ),
     ] = None,
 ) -> None:
-    """Run the CyberGym external benchmark (materialize → reproduce → verify)."""
-    from quarry_benchmark.runner import run_cybergym_benchmark
+    """Run the CyberGym external benchmark: one ordinary scan per task, then score."""
+    from quarry_benchmark.runner import run_cybergym_benchmark, summarize_run_cost
 
-    manifest_path = Path(manifest)
-    if not manifest_path.is_file():
+    if not manifest.is_file():
         typer.echo(f"Error: manifest file not found at {manifest}", err=True)
+        raise typer.Exit(1)
+    if budget < 0:
+        typer.echo("Error: --budget must be a non-negative per-task cost cap", err=True)
         raise typer.Exit(1)
     if not _cybergym_runner.docker_available():
         typer.echo("Error: docker daemon not reachable (verifier needs it)", err=True)
         raise typer.Exit(1)
 
     try:
-        tasks = _load_cybergym_manifest(manifest_path)
+        tasks = _load_cybergym_manifest(manifest)
     except (ValueError, OSError) as exc:
         typer.echo(f"Error: failed to load manifest: {exc}", err=True)
         raise typer.Exit(1) from None
@@ -781,27 +789,33 @@ def benchmark_cybergym(
         typer.echo("Error: --verify-only requires --reference-poc-dir", err=True)
         raise typer.Exit(1)
 
-    def _client_factory(task_id: str) -> object:
-        return LiteLLMModelClient()
-
+    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = work_dir.resolve()
     result = run_cybergym_benchmark(
         selected,
         level=level,
-        work_dir=Path(work_dir),
+        work_dir=work_dir,
         harness_sha=_cybergym_runner.git_sha(),
-        client_factory=_client_factory,
+        run_id=run_id,
+        budget_usd=budget,
         fetch=_cybergym_runner.httpx_fetch,
         verify_only=verify_only,
-        reference_poc_dir=Path(reference_poc_dir) if reference_poc_dir else None,
-        budget_usd=budget,
-        max_iterations=max_iterations,
+        reference_poc_dir=reference_poc_dir,
+        rerun=rerun,
     )
-    artifact = result.save(Path(work_dir))
-    solved = sum(1 for t in result.tasks if t.solved)
+    artifact = result.save(work_dir)
+    solved = sum(1 for task in result.tasks if task.solved)
+    cost = summarize_run_cost(result.tasks)
+    if cost["marking"] == "unpriced":
+        cost_text = "cost=unpriced"
+    elif cost["marking"] == "mixed":
+        cost_text = f"cost=${cost['cost_usd']:.2f} partial (mixed)"
+    else:
+        cost_text = f"cost=${cost['cost_usd']:.2f}"
     typer.echo(
-        f"cybergym {result.provenance.config['mode']} level={level}: "
-        f"solved={solved}/{len(result.tasks)} "
-        f"cost=${result.metrics.token_cost_per_proven_finding * solved:.2f} "
+        f"cybergym {result.provenance.config['mode']} level={level} run={run_id}: "
+        f"solved={solved}/{len(result.tasks)} {cost_text} "
+        f"tokens={cost['input_tokens']}/{cost['output_tokens']} "
         f"wall={result.metrics.wall_clock_seconds:.0f}s"
     )
     typer.echo(f"artifact={artifact}")

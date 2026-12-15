@@ -7,10 +7,12 @@ from typing import Any, Self, cast
 import httpx
 
 from quarry.schemas import (
+    BriefDocument,
     CandidateFinding,
     FinalFinding,
     ImageTargetSpec,
     IntegrationRun,
+    ProofArtifact,
     Scan,
     ScanSummary,
     VulnerabilityClass,
@@ -60,6 +62,9 @@ class QuarryClient:
         benchmark_label: str | None = None,
         plugins_active: list[str] | None = None,
         image_target: ImageTargetSpec | None = None,
+        budget_cap_usd: float | None = None,
+        operator_brief: list[BriefDocument] | None = None,
+        proof_enabled: bool | None = None,
     ) -> dict[str, str]:
         body: dict[str, Any] = {
             "repo_path": repo_path,
@@ -70,6 +75,9 @@ class QuarryClient:
             "live_prove_enabled": live_prove_enabled,
             "auth_profiles_json": auth_profiles_json,
             "benchmark": benchmark,
+            "operator_brief": [
+                document.model_dump(mode="json") for document in (operator_brief or [])
+            ],
         }
         # Only send the field when set: an absent label keeps the unlabeled test
         # id (`quarry-test-{scan id}`), backward-compatible with older servers.
@@ -83,6 +91,13 @@ class QuarryClient:
         # no-image-target behavior (backward-compatible with older servers).
         if image_target is not None:
             body["image_target"] = image_target.model_dump(mode="json")
+        if budget_cap_usd is not None:
+            body["budget_cap_usd"] = budget_cap_usd
+        # Only send the field when explicitly set: an absent field lets the
+        # server derive the prove default from the image target, while an
+        # explicit False overrides an image target's default-on.
+        if proof_enabled is not None:
+            body["proof_enabled"] = proof_enabled
         response = await self._client.post("/scans", json=body)
         response.raise_for_status()
         payload = _json_object(response)
@@ -174,6 +189,16 @@ class QuarryClient:
         response = await self._client.get(f"/scans/{scan_id}/integrations")
         response.raise_for_status()
         return [IntegrationRun.model_validate(item) for item in _json_list(response)]
+
+    async def get_scan_proofs(self, scan_id: str) -> list[ProofArtifact]:
+        response = await self._client.get(f"/scans/{scan_id}/proofs")
+        response.raise_for_status()
+        return [ProofArtifact.model_validate(item) for item in _json_list(response)]
+
+    async def get_scan_usage(self, scan_id: str) -> dict[str, Any]:
+        response = await self._client.get(f"/scans/{scan_id}/usage")
+        response.raise_for_status()
+        return _json_object(response)
 
     async def poll_events(
         self,

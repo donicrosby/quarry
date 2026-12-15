@@ -27,6 +27,7 @@ from quarry.schemas import (
     FinalFinding,
     IntegrationRun,
     ModelPanelEntry,
+    ProofArtifact,
     ResolvedImageTargetSpec,
     Scan,
     ScanStatus,
@@ -96,6 +97,11 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
             )
         except ImageTargetSpecError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # An unset flag derives from the validated image target: on when one is
+    # named, off otherwise. An explicit True or False overrides both ways.
+    proof_enabled = (
+        body.proof_enabled if body.proof_enabled is not None else body.image_target is not None
+    )
     resolved = resolve_panel(quarry_config, settings.panel)
     # Fail fast before launching the workflow if any panel vendor is out of scope
     # (design D6). Empty allowlist = unrestricted. This runs outside the sandboxed
@@ -157,7 +163,11 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
                 if quarry_config.credibility is not None
                 else None
             ),
-            budget_cap_usd=quarry_config.budget.max_cost_per_scan_usd,
+            budget_cap_usd=(
+                body.budget_cap_usd
+                if body.budget_cap_usd is not None
+                else quarry_config.budget.max_cost_per_scan_usd
+            ),
             hunt_max_iterations=quarry_config.scan_defaults.hunt_max_iterations,
             hunt_max_concurrent=quarry_config.scan_defaults.hunt_max_concurrent,
             validate_max_concurrent=quarry_config.scan_defaults.validate_max_concurrent,
@@ -178,6 +188,9 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
             scan_seed=_resolve_scan_seed(pinned=quarry_config.scan_defaults.seed, scan_id=scan_id),
             dynamic_validation_enabled=body.dynamic_validation_enabled,
             live_prove_enabled=body.live_prove_enabled,
+            # The run records the resolved flag on the scan row it creates, and
+            # the resume restores it from that record.
+            proof_enabled=proof_enabled,
             allowed_hosts=_allowed_hosts,
             auth_profiles_json=body.auth_profiles_json,
             integration_configs=resolve_integration_configs(quarry_config),
@@ -257,6 +270,15 @@ async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
                 if quarry_config.credibility is not None
                 else None
             ),
+            # Restored the way the cost cap is: the scan's record is the truth.
+            # A scan recorded before the flag existed carries no key and derives
+            # from its image target by the same rule as a new start.
+            proof_enabled=(
+                recorded_proof
+                if isinstance(recorded_proof := scan.metadata.get("proof_enabled"), bool)
+                else scan.image_target is not None
+            ),
+            budget_cap_usd=scan.budget_cap_usd,
         ),
         id=resumed_workflow_id,
         task_queue=settings.task_queue,
@@ -394,6 +416,31 @@ async def get_findings(
         "candidate_findings": repository.load_candidate_findings(scan_id),
         "final_findings": repository.load_final_findings(scan_id),
     }
+
+
+@router.get("/{scan_id}/proofs")
+async def get_proofs(scan_id: str, request: Request) -> list[ProofArtifact]:
+    repository = _repository_from_request(request)
+    _load_existing_scan(repository, scan_id)
+    return repository.load_proof_artifacts(scan_id)
+
+
+@router.get("/{scan_id}/usage")
+async def get_usage(scan_id: str, request: Request) -> dict[str, object]:
+    from quarry_activities.reporting import summarize_model_cost
+
+    repository = _repository_from_request(request)
+    _load_existing_scan(repository, scan_id)
+    invocations = repository.load_model_invocations(scan_id)
+    summary = summarize_model_cost(invocations)
+    priced_calls = sum(1 for invocation in invocations if invocation.estimated_cost is not None)
+    if not priced_calls:
+        pricing = "unpriced"
+    elif priced_calls == len(invocations):
+        pricing = "priced"
+    else:
+        pricing = "mixed"
+    return {**summary, "pricing": pricing}
 
 
 @router.get("/{scan_id}/integrations")
