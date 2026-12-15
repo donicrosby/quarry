@@ -101,7 +101,8 @@ def build_scan_request(
         image_target=target,
         benchmark=True,
         budget_cap_usd=budget_usd,
-        proof_enabled=True,
+        # Left unset: the task's image target derives the prove default on.
+        proof_enabled=None,
     )
 
 

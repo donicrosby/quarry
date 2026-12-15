@@ -206,7 +206,7 @@ async def test_resume_scan_restores_recorded_budget_cap(
 
 
 async def test_resume_restores_the_recorded_proof_flag(scan_api: ScanApiTestContext) -> None:
-    """scan-orchestration › A resumed run keeps the flag, like the cost cap."""
+    """scan-orchestration › A resumed run keeps the recorded choice over derivation (on)."""
     seed_scan_database(
         scan_api.db_path,
         status=ScanStatus.CANCELLED,
@@ -221,10 +221,47 @@ async def test_resume_restores_the_recorded_proof_flag(scan_api: ScanApiTestCont
     assert scan_input.proof_enabled is True
 
 
-async def test_resume_of_a_scan_recorded_without_the_flag_stays_off(
+async def test_resume_restores_a_recorded_false_over_an_image_target(
     scan_api: ScanApiTestContext,
 ) -> None:
-    """A scan recorded before the change carries no key; the run stays off."""
+    """scan-orchestration › A resumed run keeps the recorded choice over derivation (off)."""
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        image_target=ImageTargetSpec(**_IMAGE_TARGET_KWARGS),
+        metadata={"proof_enabled": False},
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is False
+
+
+async def test_resume_of_a_scan_recorded_without_the_flag_derives_on_from_its_image_target(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """scan-orchestration › A scan recorded without the value derives on from its image target."""
+    seed_scan_database(
+        scan_api.db_path,
+        status=ScanStatus.CANCELLED,
+        image_target=ImageTargetSpec(**_IMAGE_TARGET_KWARGS),
+    )
+
+    response = await scan_api.client.post("/scans/scan-1/resume")
+
+    assert response.status_code == 202
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is True
+
+
+async def test_resume_of_a_scan_recorded_without_the_flag_or_image_target_derives_off(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """A scan recorded before the change carries no key; without an image target it stays off."""
     seed_scan_database(scan_api.db_path, status=ScanStatus.CANCELLED)
 
     response = await scan_api.client.post("/scans/scan-1/resume")
@@ -312,16 +349,19 @@ async def test_start_scan_label_slugging_to_nothing_falls_back(
     assert scan_api.temporal_client.started_workflows[0].workflow_id == f"quarry-test-{scan_id}"
 
 
-def test_the_start_request_defaults_proof_off_and_accepts_it() -> None:
+def test_the_start_request_leaves_proof_unset_and_accepts_overrides() -> None:
     """scan-orchestration › A started scan may enable the prove loop: the request
-    schema carries the flag, default false."""
-    assert StartScanRequest(repo_path="/tmp/example-repo").proof_enabled is False
-    assert StartScanRequest(repo_path="/tmp/example-repo", proof_enabled=True).proof_enabled is True
+    schema carries a tri-state flag — unset (None) derives from the image target,
+    and an explicit True or False is accepted as an override."""
+    assert StartScanRequest(repo_path="/tmp/example-repo").proof_enabled is None
+    for flag in (True, False):
+        request = StartScanRequest(repo_path="/tmp/example-repo", proof_enabled=flag)
+        assert request.proof_enabled is flag
 
 
 async def test_start_scan_passes_proof_enabled_into_the_run(scan_api: ScanApiTestContext) -> None:
-    """scan-orchestration › A request with the flag runs PROVE: the flag reaches
-    the started input (the run records it on the scan row it creates)."""
+    """scan-orchestration › An explicit true without an image target runs PROVE:
+    the flag reaches the started input (the run records it on the scan row it creates)."""
     response = await scan_api.client.post(
         "/scans",
         json={"repo_path": "/tmp/example-repo", "proof_enabled": True},
@@ -333,7 +373,10 @@ async def test_start_scan_passes_proof_enabled_into_the_run(scan_api: ScanApiTes
     assert scan_input.proof_enabled is True
 
 
-async def test_start_scan_without_the_flag_leaves_proof_off(scan_api: ScanApiTestContext) -> None:
+async def test_start_scan_without_the_flag_or_image_target_derives_proof_off(
+    scan_api: ScanApiTestContext,
+) -> None:
+    """scan-orchestration › An unset flag without an image target derives proof off."""
     response = await scan_api.client.post("/scans", json={"repo_path": "/tmp/example-repo"})
 
     assert response.status_code == 201
@@ -342,13 +385,30 @@ async def test_start_scan_without_the_flag_leaves_proof_off(scan_api: ScanApiTes
     assert scan_input.proof_enabled is False
 
 
-async def test_an_image_target_alone_does_not_enable_proof(
+async def test_an_unset_flag_with_an_image_target_derives_proof_on(
     scan_api: ScanApiTestContext,
 ) -> None:
-    """scan-orchestration › An image target alone does not enable proof."""
+    """scan-orchestration › An unset flag with an image target derives proof on."""
     response = await scan_api.client.post(
         "/scans",
         json={"repo_path": "/tmp/example-repo", "image_target": _IMAGE_TARGET_KWARGS},
+    )
+
+    assert response.status_code == 201
+    scan_input = scan_api.temporal_client.started_workflows[0].scan_input
+    assert isinstance(scan_input, RunScanInput)
+    assert scan_input.proof_enabled is True
+
+
+async def test_an_explicit_false_overrides_an_image_target(scan_api: ScanApiTestContext) -> None:
+    """scan-orchestration › An explicit false overrides an image target."""
+    response = await scan_api.client.post(
+        "/scans",
+        json={
+            "repo_path": "/tmp/example-repo",
+            "image_target": _IMAGE_TARGET_KWARGS,
+            "proof_enabled": False,
+        },
     )
 
     assert response.status_code == 201

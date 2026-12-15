@@ -64,7 +64,7 @@ class QuarryClient:
         image_target: ImageTargetSpec | None = None,
         budget_cap_usd: float | None = None,
         operator_brief: list[BriefDocument] | None = None,
-        proof_enabled: bool = False,
+        proof_enabled: bool | None = None,
     ) -> dict[str, str]:
         body: dict[str, Any] = {
             "repo_path": repo_path,
@@ -93,10 +93,11 @@ class QuarryClient:
             body["image_target"] = image_target.model_dump(mode="json")
         if budget_cap_usd is not None:
             body["budget_cap_usd"] = budget_cap_usd
-        # Only send the field when true: an absent field keeps the server's
-        # proof-off default (backward-compatible with older servers).
-        if proof_enabled:
-            body["proof_enabled"] = True
+        # Only send the field when explicitly set: an absent field lets the
+        # server derive the prove default from the image target, while an
+        # explicit False overrides an image target's default-on.
+        if proof_enabled is not None:
+            body["proof_enabled"] = proof_enabled
         response = await self._client.post("/scans", json=body)
         response.raise_for_status()
         payload = _json_object(response)

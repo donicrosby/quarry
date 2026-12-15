@@ -413,9 +413,10 @@ def seed_scan_database(
         )
 
 
-async def test_the_client_serializes_proof_enabled_only_when_true() -> None:
+async def test_the_client_serializes_proof_enabled_only_when_explicitly_set() -> None:
     """scan-orchestration › A started scan may enable the prove loop: the field
-    is sent only when true, so an older server sees no new key."""
+    is sent only when explicitly set (True or False); unset (None) omits it so
+    the server derives the default from the image target."""
     bodies: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -430,5 +431,5 @@ async def test_the_client_serializes_proof_enabled_only_when_true() -> None:
         await client.start_scan(repo_path="/repo", proof_enabled=True)
 
     assert "proof_enabled" not in bodies[0]
-    assert "proof_enabled" not in bodies[1]
+    assert bodies[1]["proof_enabled"] is False
     assert bodies[2]["proof_enabled"] is True

@@ -97,6 +97,11 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
             )
         except ImageTargetSpecError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # An unset flag derives from the validated image target: on when one is
+    # named, off otherwise. An explicit True or False overrides both ways.
+    proof_enabled = (
+        body.proof_enabled if body.proof_enabled is not None else body.image_target is not None
+    )
     resolved = resolve_panel(quarry_config, settings.panel)
     # Fail fast before launching the workflow if any panel vendor is out of scope
     # (design D6). Empty allowlist = unrestricted. This runs outside the sandboxed
@@ -183,9 +188,9 @@ async def start_scan(request: Request, body: StartScanRequest) -> ScanResponse:
             scan_seed=_resolve_scan_seed(pinned=quarry_config.scan_defaults.seed, scan_id=scan_id),
             dynamic_validation_enabled=body.dynamic_validation_enabled,
             live_prove_enabled=body.live_prove_enabled,
-            # The run records the flag on the scan row it creates, and the resume
-            # restores it from that record.
-            proof_enabled=body.proof_enabled,
+            # The run records the resolved flag on the scan row it creates, and
+            # the resume restores it from that record.
+            proof_enabled=proof_enabled,
             allowed_hosts=_allowed_hosts,
             auth_profiles_json=body.auth_profiles_json,
             integration_configs=resolve_integration_configs(quarry_config),
@@ -265,9 +270,14 @@ async def resume_scan(scan_id: str, request: Request) -> ScanResponse:
                 if quarry_config.credibility is not None
                 else None
             ),
-            # Restored the way the cost cap is: the scan's record is the truth. A
-            # scan recorded before the flag existed carries no key and stays off.
-            proof_enabled=scan.metadata.get("proof_enabled") is True,
+            # Restored the way the cost cap is: the scan's record is the truth.
+            # A scan recorded before the flag existed carries no key and derives
+            # from its image target by the same rule as a new start.
+            proof_enabled=(
+                recorded_proof
+                if isinstance(recorded_proof := scan.metadata.get("proof_enabled"), bool)
+                else scan.image_target is not None
+            ),
             budget_cap_usd=scan.budget_cap_usd,
         ),
         id=resumed_workflow_id,
