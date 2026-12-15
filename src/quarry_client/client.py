@@ -9,10 +9,10 @@ from urllib.parse import quote
 import httpx
 
 from quarry.schemas import (
-    BriefDocument,
     AgentFeedAgent,
     AgentFeedPage,
     AgentFeedRow,
+    BriefDocument,
     CandidateFinding,
     FinalFinding,
     ImageTargetSpec,
@@ -205,6 +205,7 @@ class QuarryClient:
         response = await self._client.get(f"/scans/{scan_id}/usage")
         response.raise_for_status()
         return _json_object(response)
+
     async def list_scan_agents(self, scan_id: str) -> list[AgentFeedAgent]:
         """List the agent logs recorded for a scan."""
         response = await self._client.get(f"/scans/{scan_id}/agents")
