@@ -162,3 +162,8 @@ class ModelResponse[T: BaseModel](BaseModel):
     finish_reason: str | None = None
     redaction_status: RedactionStatus = RedactionStatus.UNKNOWN
     raw_text_ref: str | None = None
+    # The provider's own reasoning text for the turn (its ``reasoning_content``
+    # channel), when it returns one. Model output, not prompt bytes, so the
+    # prompt-retention modes do not gate it; the loop scrubs and bounds it
+    # before it reaches the per-agent log.
+    reasoning_text: str | None = None

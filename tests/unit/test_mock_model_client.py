@@ -60,6 +60,24 @@ def test_missing_response_raises() -> None:
         client.complete_structured(_request(), HuntOutput)
 
 
+def test_can_return_provider_reasoning() -> None:
+    client = MockModelClient(
+        default=HuntOutput(title="x", hypothesis="y"), reasoning_text="deliberating"
+    )
+
+    response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.reasoning_text == "deliberating"
+
+
+def test_reasoning_is_absent_by_default() -> None:
+    client = MockModelClient(default=HuntOutput(title="x", hypothesis="y"))
+
+    response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.reasoning_text is None
+
+
 def test_provider_override_is_respected() -> None:
     client = MockModelClient(default=HuntOutput(title="x", hypothesis="y"))
 

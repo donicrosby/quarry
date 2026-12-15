@@ -247,6 +247,7 @@ class LiteLLMModelClient:
             estimated_cost=estimated_cost,
             finish_reason=_finish_reason(completion),
             redaction_status=redaction_status,
+            reasoning_text=_reasoning_text(completion),
         )
 
 
@@ -357,6 +358,17 @@ def _content(completion: Any) -> str:
         msg = "LiteLLM completion returned no text content"
         raise ValueError(msg)
     return content
+
+
+def _reasoning_text(completion: Any) -> str | None:
+    """The response's reasoning channel, as LiteLLM normalises it.
+
+    Providers that expose their thinking (``reasoning_content``) carry it on the
+    message beside the text content; a response without it, or with an empty
+    one, yields ``None`` so the field stays absent downstream.
+    """
+    value = getattr(completion.choices[0].message, "reasoning_content", None)
+    return value if isinstance(value, str) and value else None
 
 
 def _finish_reason(completion: Any) -> str | None:

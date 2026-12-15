@@ -34,10 +34,14 @@ class MockModelClient:
         default: BaseModel | None = None,
         artifact_store: ArtifactStore | None = None,
         backend: str | None = None,
+        reasoning_text: str | None = None,
     ) -> None:
         self._responses = dict(responses or {})
         self._default = default
         self._artifact_store = artifact_store
+        # Provider reasoning channel for every canned response: lets a test drive
+        # the loop's reasoning capture without a network (None = no reasoning).
+        self._reasoning_text = reasoning_text
         # Resolve the backend name once at construction (design D5); only meaningful
         # when a store is present.
         self._backend = (
@@ -98,4 +102,5 @@ class MockModelClient:
             estimated_cost=0.0,
             finish_reason="stop",
             redaction_status=redaction_status,
+            reasoning_text=self._reasoning_text,
         )

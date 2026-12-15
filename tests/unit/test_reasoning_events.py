@@ -419,3 +419,172 @@ class TestLoopEventEmission:
             assert "AKIAIOSFODNN7EXAMPLE" not in summary, (
                 "Raw AWS key found in event payload — scrub() not applied"
             )
+
+
+# ---------------------------------------------------------------------------
+# Recon loop emission — the event payload names the role of the log it lands in
+# ---------------------------------------------------------------------------
+
+
+class _FakeResponse:
+    """Minimal model response the loop reads: parsed output and cost only."""
+
+    def __init__(self, parsed: Any) -> None:
+        self.parsed = parsed
+        self.estimated_cost = 0.0
+        self.reasoning_text = None
+
+
+def _recon_action() -> Any:
+    from quarry.schemas import ActionReasoning, ProposedAction
+
+    return ProposedAction(
+        kind="read",
+        tool_name="grep",
+        args={"pattern": "handler", "path": "app.py"},
+        reasoning=ActionReasoning(
+            hypothesis="The request handler in app.py:1 is the entry point to map",
+            target_ref="app.py:1",
+            expected_evidence="the handler signature names the request input",
+            why_this_tool="grep finds the handler definition",
+        ),
+    )
+
+
+class TestReconEventRole:
+    """The feed attaches action reasoning by matching the event's ``agent_kind``
+    against the role the per-agent log is written under. A recon loop whose
+    event payload names a different kind renders every log with empty action
+    reasoning, so both recon loops must stamp the role they log under."""
+
+    def test_kb_recon_stamps_the_role_its_log_is_written_under(self, tmp_path: Any) -> None:
+        from quarry_activities.kb_recon import KbReconOutput, kb_recon_impl
+
+        class _KbReconTurn(KbReconOutput):
+            proposed_actions: list[Any] = []
+
+        class _Client:
+            def __init__(self) -> None:
+                self.invocations: list[Any] = []
+
+            def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+                return _FakeResponse(_KbReconTurn(proposed_actions=[_recon_action()]))
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "app.py").write_text("def handler(request):\n    return request\n")
+        artifact_root = tmp_path / "artifacts"
+        emitted: list[tuple[str, dict[str, Any]]] = []
+
+        def _capture(event_type: str, payload: dict[str, Any]) -> None:
+            emitted.append((event_type, payload))
+
+        kb_recon_impl(
+            repo_root=repo,
+            scan_id="scan-kb-recon",
+            client=_Client(),
+            event_sink=_capture,
+            max_iterations=2,
+            artifact_root=str(artifact_root),
+        )
+
+        roles = {
+            path.parent.name
+            for path in (artifact_root / "agents" / "scan-kb-recon").glob("*/*.jsonl")
+        }
+        instances = {
+            path.stem for path in (artifact_root / "agents" / "scan-kb-recon").glob("*/*.jsonl")
+        }
+        assert roles == {"recon"}, "the recon loop must write its log under its role"
+        proposed = [
+            payload for event_type, payload in emitted if event_type == "agent.action_proposed"
+        ]
+        assert proposed, "the loop accepted an action but emitted no agent.action_proposed event"
+        assert {payload["agent_kind"] for payload in proposed} == roles
+        assert {payload.get("instance_id") for payload in proposed} == instances, (
+            "the event must name the instance of the log it is written under"
+        )
+
+    def test_recon_subsystem_stamps_the_role_its_log_is_written_under(
+        self, tmp_path: Any, monkeypatch: Any
+    ) -> None:
+        from datetime import UTC, datetime
+
+        from quarry.schemas import (
+            Scan,
+            ScanStatus,
+            SubsystemAssignment,
+            Target,
+            local_scan_profile,
+        )
+        from quarry_activities import recon_subsystem
+        from quarry_persistence import QuarryRepository
+
+        class _SubsystemAnalysisTurn(recon_subsystem.SubsystemAnalysis):
+            proposed_actions: list[Any] = []
+
+        class _Client:
+            def __init__(self) -> None:
+                self.invocations: list[Any] = []
+
+            def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+                return _FakeResponse(_SubsystemAnalysisTurn(proposed_actions=[_recon_action()]))
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "app.py").write_text("def handler(request):\n    return request\n")
+        artifact_root = tmp_path / "artifacts"
+        db_path = tmp_path / "quarry.db"
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        target = Target(
+            id="target-recon", workspace_id="local", repo_path=str(repo), created_at=now
+        )
+        scan = Scan(
+            id="scan-recon-sub",
+            workspace_id="local",
+            target_id=target.id,
+            requested_by="local-user",
+            profile=local_scan_profile(),
+            status=ScanStatus.RUNNING,
+            created_at=now,
+            metadata={"repo_path": str(repo)},
+        )
+        repository = QuarryRepository(db_path)
+        repository.create_scan(scan, target)
+
+        def _build_client(*args: object, **kwargs: object) -> _Client:
+            return _Client()
+
+        monkeypatch.setattr(recon_subsystem, "build_model_client", _build_client)
+
+        recon_subsystem.recon_subsystem_activity(
+            SubsystemAssignment(
+                name="main",
+                root_paths=["."],
+                languages=["python"],
+                responsibility="request handling",
+            ),
+            str(repo),
+            "scan-recon-sub",
+            db_path=str(db_path),
+            artifact_root=str(artifact_root),
+        )
+
+        roles = {
+            path.parent.name
+            for path in (artifact_root / "agents" / "scan-recon-sub").glob("*/*.jsonl")
+        }
+        instances = {
+            path.stem for path in (artifact_root / "agents" / "scan-recon-sub").glob("*/*.jsonl")
+        }
+        assert roles == {"recon"}, "the recon loop must write its log under its role"
+        proposed = [
+            event.payload
+            for event in repository.load_events("scan-recon-sub")
+            if event.event_type == "agent.action_proposed"
+        ]
+        assert proposed, "the loop accepted an action but persisted no agent.action_proposed event"
+        assert {payload["agent_kind"] for payload in proposed} == roles
+        assert {payload.get("instance_id") for payload in proposed} == instances, (
+            "the event must name the instance of the log it is written under"
+        )

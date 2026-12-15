@@ -56,6 +56,7 @@ from quarry_models.agent_log import (
     AgentLogEvent,
     AgentLogEventType,
     agent_log_key,
+    capture_reasoning_text,
     last_model_invocation_id,
 )
 from quarry_models.guards import check_schema_mismatch, check_vague_reasoning
@@ -708,11 +709,15 @@ def run_agent_loop(
                 break  # leave the reasoning sub-loop; the outer loop consumes this turn
             parsed = response.parsed
             # Per-agent log: one model_call line per real model call, carrying the
-            # recorded ModelInvocation id so the log cross-references provenance.
+            # recorded ModelInvocation id so the log cross-references provenance,
+            # and the provider's scrubbed, capped reasoning text when it returned one.
+            # Clients are duck-typed (loop tests use stand-ins), so a response
+            # without the attribute reads as "no reasoning".
             _emit_log(
                 "model_call",
                 iteration,
                 model_invocation_id=last_model_invocation_id(client),
+                reasoning_text=capture_reasoning_text(getattr(response, "reasoning_text", None)),
             )
             _log.info(
                 "[%s turn=%d] ← %s",
@@ -834,20 +839,22 @@ def run_agent_loop(
                 scrub_result = scrub(first.reasoning.hypothesis)
                 accepted_reasoning_summary = scrub_result.text
                 # Emit action_proposed event (scrubbed reasoning only — no raw args).
+                # The payload names the instance of the log this loop writes under, so
+                # a feed serving that log attaches the hypothesis this loop proposed —
+                # never a sibling loop's that proposed in the same iteration.
                 if event_sink is not None:
-                    _try_emit(
-                        event_sink,
-                        "agent.action_proposed",
-                        {
-                            "agent_kind": agent_kind,
-                            "iteration": str(iteration),
-                            "tool_name": first.tool_name,
-                            "reasoning_summary": accepted_reasoning_summary,
-                            "scrubber_hits": scrub_result.hits,
-                            "check_result": {"passed": True, "failed_checks": []},
-                            "reasoning_retries": reasoning_retries,
-                        },
-                    )
+                    action_payload: dict[str, Any] = {
+                        "agent_kind": agent_kind,
+                        "iteration": str(iteration),
+                        "tool_name": first.tool_name,
+                        "reasoning_summary": accepted_reasoning_summary,
+                        "scrubber_hits": scrub_result.hits,
+                        "check_result": {"passed": True, "failed_checks": []},
+                        "reasoning_retries": reasoning_retries,
+                    }
+                    if _log_instance_id is not None:
+                        action_payload["instance_id"] = _log_instance_id
+                    _try_emit(event_sink, "agent.action_proposed", action_payload)
             break
         # ── End of reasoning re-prompt sub-loop ─────────────────────────────
 
@@ -931,12 +938,16 @@ def run_agent_loop(
         _log.info("[%s turn=%d] tools: %s", agent_kind, iteration, step_tool_names)
         tool_results: list[str] = []
         for tc in tool_calls:
+            # One id pairs the dispatched call's line with its result's line; the
+            # result also records the outcome (the log records none otherwise).
+            call_id = str(uuid.uuid4())
             # Per-agent log: the full (redacted) args of every dispatched call.
             _emit_log(
                 "tool_call",
                 iteration,
                 tool_name=tc.tool,
                 inputs=cast("dict[str, Any]", _redact_inputs(tc.inputs)),
+                tool_call_id=call_id,
             )
             try:
                 record = runner.run(tc.tool, tc.inputs)
@@ -953,7 +964,13 @@ def run_agent_loop(
                     f"Retry with valid arguments (paths must be relative to the repo root, "
                     f"not URL routes)."
                 )
-                _emit_log("tool_result", iteration, output=scrub(failure_text).text)
+                _emit_log(
+                    "tool_result",
+                    iteration,
+                    output=scrub(failure_text).text,
+                    tool_call_id=call_id,
+                    ok=False,
+                )
                 tool_results.append(failure_text)
                 continue
             except Exception as exc:
@@ -968,7 +985,13 @@ def run_agent_loop(
                     f"Retry with valid arguments (paths must be relative to the repo root, "
                     f"not URL routes)."
                 )
-                _emit_log("tool_result", iteration, output=scrub(failure_text).text)
+                _emit_log(
+                    "tool_result",
+                    iteration,
+                    output=scrub(failure_text).text,
+                    tool_call_id=call_id,
+                    ok=False,
+                )
                 tool_results.append(failure_text)
                 continue
 
@@ -981,7 +1004,13 @@ def run_agent_loop(
             # and it added no protection beyond this scrub. The scrubbed text is
             # used for BOTH the model's history and the per-agent log line.
             scrubbed_output = scrub(output_text).text
-            _emit_log("tool_result", iteration, output=scrubbed_output)
+            _emit_log(
+                "tool_result",
+                iteration,
+                output=scrubbed_output,
+                tool_call_id=call_id,
+                ok=True,
+            )
             tool_results.append(_wrap_tool_result(tc.tool, scrubbed_output))
 
         # Condensed tool-call result summary for a future reset summary.
