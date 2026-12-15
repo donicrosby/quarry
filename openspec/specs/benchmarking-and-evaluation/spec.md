@@ -203,6 +203,14 @@ The benchmark SHALL turn a task into the scan's inputs — the extracted vulnera
 - **WHEN** the designated proof is scored
 - **THEN** success is a crash on `-vul` (exit not in {0, 300}) and a clean exit 0 on `-fix`, exactly the verifier's existing rule
 
+#### Scenario: The request leaves proof to the default
+
+- **WHEN** a task's scan request is built
+- **THEN** it sets no `proof_enabled` flag, and because the task names its image
+  target the started run proves (`scan-orchestration` › "A started scan may enable
+  the prove loop"); the benchmark exercises the product default rather than a
+  private override
+
 ### Requirement: Exactly one proof is designated per task
 
 The benchmark SHALL designate exactly one proof per task by a deterministic rule over the scan's final findings: the crash input of the highest-ranked proven `memory_safety` finding, ranked by severity with ties broken by stable finding identity. It SHALL designate none when no such finding exists.

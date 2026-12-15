@@ -20,4 +20,4 @@
 
 ## 4. Archive
 
-- [ ] 4.1 `validate proof-enabled-on-start --strict` → valid; `archive proof-enabled-on-start --yes`; `bash scripts/openspec-validate.sh` → `openspec: OK`
+- [x] 4.1 `validate proof-enabled-on-start --strict` → valid; `archive proof-enabled-on-start --yes`; `bash scripts/openspec-validate.sh` → `openspec: OK`
