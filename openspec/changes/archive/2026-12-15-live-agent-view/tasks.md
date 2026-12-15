@@ -41,4 +41,4 @@
 
 ## 7. Archive
 
-- [ ] 7.1 Close through the pinned CLI: `validate live-agent-view --strict`, then `archive live-agent-view --yes`; `bash scripts/openspec-validate.sh` prints `openspec: OK` on the archived tree — proof: the archive's own output line and the gate's output
+- [x] 7.1 Close through the pinned CLI: `validate live-agent-view --strict`, then `archive live-agent-view --yes`; `bash scripts/openspec-validate.sh` prints `openspec: OK` on the archived tree — proof: the archive's own output line and the gate's output

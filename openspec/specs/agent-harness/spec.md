@@ -104,13 +104,12 @@ missing or unavailable store SHALL cause the loop to skip logging rather than fa
 
 ### Requirement: Log entry schema
 
-Each JSONL line SHALL carry an `instance_id`, an ISO 8601 UTC `timestamp`, an
-`event` type (`tool_call`, `tool_result`, `model_call`, `stop`), an `iteration`
-counter, and a `replay` flag (true only on replay lines).
-A `tool_call` entry SHALL include the tool name and redacted inputs. A
-`tool_result` entry SHALL include the scrubbed output. A `model_call` entry SHALL
-include the `ModelInvocation.id` (cross-reference). A `stop` entry SHALL record
-`stop_reason`, `iterations_used`, and `total_cost`.
+Each line SHALL carry `instance_id`, an ISO 8601 UTC `timestamp`, an `event`
+(`tool_call`, `tool_result`, `model_call`, `stop`), `iteration`, and a `replay` flag.
+A `tool_call` SHALL carry the tool name, redacted inputs, optional `tool_call_id`;
+its `tool_result` the scrubbed output, the same id, optional `ok`. A `model_call`
+SHALL carry `model_invocation_id` and optional scrubbed `reasoning_text`. A `stop`
+SHALL record the terminal state. Records without the new fields SHALL stay valid.
 
 #### Scenario: Tool call is recorded with redacted args
 
@@ -133,6 +132,18 @@ include the `ModelInvocation.id` (cross-reference). A `stop` entry SHALL record
 - **WHEN** the loop terminates for any stop reason
 - **THEN** a `stop` JSONL line is appended as the final line, recording
   `stop_reason`, `iterations_used`, and `total_cost`
+
+#### Scenario: A call and its result share one id
+
+- **WHEN** the loop dispatches a tool call (loop test with a mock client)
+- **THEN** the `tool_call` line and its `tool_result` line carry the same non-empty
+  `tool_call_id`, and the result's `ok` flag records success or failure
+
+#### Scenario: A record without the new fields still parses
+
+- **WHEN** a log line carries no `tool_call_id`, no `ok`, and no `reasoning_text`
+  (schema test against an old-format line)
+- **THEN** it parses as a valid record and serializes without the absent fields
 
 ### Requirement: Deterministic instance ID survives replay
 
@@ -194,3 +205,36 @@ state, in-memory data structures, or prior conversation history.
   HuntHandoff from the artifact store for a given scan
 - **THEN** it can determine which scope units were covered, which findings exist,
   and what tasks remain, without any other input
+
+### Requirement: Provider reasoning is captured into the agent log
+
+`ModelResponse` SHALL carry an optional reasoning text, filled by the provider client
+from the response's reasoning channel; `MockModelClient` SHALL be able to return one.
+The loop SHALL write it on the `model_call` record, scrubbed through `scrub()` and cut
+to a per-record character cap with a truncation marker. A provider that returns no
+reasoning SHALL write no reasoning field, and the loop's behavior SHALL otherwise be
+unchanged.
+
+#### Scenario: Reasoning reaches the log
+
+- **WHEN** a mock client returns reasoning text alongside a turn (loop test with a
+  mock client)
+- **THEN** the `model_call` line carries it as `reasoning_text`
+
+#### Scenario: No reasoning writes nothing
+
+- **WHEN** the provider returns no reasoning (loop test with a mock client)
+- **THEN** the `model_call` line carries no `reasoning_text` field, byte-identical to
+  a record written before this change
+
+#### Scenario: Over-cap reasoning is truncated, never dropped
+
+- **WHEN** the reasoning text exceeds the character cap (loop test with a mock client)
+- **THEN** the stored text is `text[:cap] + marker` — the first cap characters plus
+  the truncation marker, stored length cap + marker — and the record is still written
+
+#### Scenario: Capture changes no loop behavior
+
+- **WHEN** the same run happens with and without reasoning (loop test with a mock
+  client)
+- **THEN** the stop reason, iteration count, and tool dispatch are identical
