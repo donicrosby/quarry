@@ -377,6 +377,8 @@ _ALLOWLIST = [
     src.quarry.schemas.input_artifact_id,
     src.quarry.schemas.input_sha256,
     src.quarry.schemas.input_size_bytes,
+    # live-agent-view: the screen's rendered-row accessor, read only by its tests.
+    src.quarry_tui.screens.live_agent.LiveAgentScreen.displayed_rows,
 ]
 
 _ = _ALLOWLIST  # mark the allowlist itself as used (vulture sees only definitions otherwise)

@@ -12,7 +12,6 @@ from textual.containers import Horizontal
 from textual.message import Message
 from textual.screen import ModalScreen, Screen
 from textual.widgets import DataTable, Footer, Header, Label, RichLog, Static
-from textual.worker import Worker
 
 from quarry.schemas import AgentFeedAgent, AgentFeedRow
 from quarry_client.client import QuarryClient
@@ -161,8 +160,6 @@ class LiveAgentScreen(Screen[None]):
         self._rows_by_seq: dict[int, AgentFeedRow] = {}
         self._displayed_rows: list[AgentFeedRow] = []
         self._last_seq = 0
-        self._follow_worker: Worker[None] | None = None
-        self._refresh_worker: Worker[None] | None = None
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -178,8 +175,10 @@ class LiveAgentScreen(Screen[None]):
         await self._refresh_scan()
         await self._refresh_agents()
         if not self._finished:
-            self._refresh_worker = self.run_worker(self._refresh_forever(), name="agent-refresh")
-            self._follow_worker = self.run_worker(self._follow_forever(), name="agent-follow")
+            # Textual cancels a widget's workers on unmount (Widget._on_unmount),
+            # so the handles need no keeping.
+            self.run_worker(self._refresh_forever(), name="agent-refresh")
+            self.run_worker(self._follow_forever(), name="agent-follow")
 
     # -- feed reading -----------------------------------------------------
 
