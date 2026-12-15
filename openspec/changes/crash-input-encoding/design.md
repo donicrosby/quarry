@@ -7,8 +7,8 @@ The crash-input proof loop proposes bytes through `write_target_input`
 and the run's classification comes back as the next turn's evidence. The tool's contract is
 `{encoding, content}` with `encoding ∈ {text, base64}`; `text` is UTF-8, `base64` is
 `base64.b64decode(content, validate=True)`. A decode failure raises `ValueError`, which
-`ToolRunner` catches and feeds back as the tool result — the turn survives, but nothing is
-stored and no run happens.
+the agent loop (`run_agent_loop`, `src/quarry_models/loop.py:976`) catches and feeds back as
+the tool result — the turn survives, but nothing is stored and no run happens.
 
 A live run captured ten decode failures. Six were a single lost character inside a uniform
 base64 run (`AAAA…`, `////…`), leaving data length ≡ 1 (mod 4) — the one length no padding
