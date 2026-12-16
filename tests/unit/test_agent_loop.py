@@ -13,11 +13,16 @@ from unittest.mock import patch
 import litellm
 from pydantic import BaseModel
 
-from quarry.schemas import AgentStep
+from quarry.schemas import AgentStep, ModelInvocation, utc_now
 from quarry_models.litellm_client import LiteLLMModelClient
 from quarry_models.loop import ToolCallRequest, run_agent_loop
 from quarry_models.mock_client import MockModelClient
-from quarry_models.types import BudgetSpec, ModelRequest, ModelResponse
+from quarry_models.types import (
+    BudgetSpec,
+    EmptyModelContentError,
+    ModelRequest,
+    ModelResponse,
+)
 from quarry_tools.builtins import BUILTIN_REGISTRY
 from quarry_tools.runner import ToolRunner
 
@@ -781,3 +786,80 @@ def test_two_timeouts_burn_one_iteration_with_corrective_feedback(tmp_path: Path
     assert [call["timeout"] for call in calls] == [600, 1200, 600]
     feedback = calls[2]["messages"][-1]["content"]
     assert "provider or network error" in feedback
+
+
+# ---------------------------------------------------------------------------
+# Paid-call records — the running cost reads every recorded call
+# ---------------------------------------------------------------------------
+
+
+def _priced_invocation(cost: float) -> ModelInvocation:
+    return ModelInvocation(
+        id=f"inv-{cost}",
+        scan_id="scan-1",
+        workspace_id="local",
+        task_name="hunt-loop",
+        role="hunt",
+        provider="mock",
+        model="mock",
+        estimated_cost=cost,
+        created_at=utc_now(),
+    )
+
+
+class _PricedFailureClient(MockModelClient):
+    """Behaves like a paid reply that is recorded and then fails to parse."""
+
+    def __init__(self, cost: float, *, failures: int) -> None:
+        super().__init__(default=_DummyAnswer(result="done"))
+        self._cost = cost
+        self._failures = failures
+        self.calls = 0
+
+    def complete_structured(self, request: ModelRequest, response_model: type[Any]) -> Any:
+        self.calls += 1
+        if self.calls <= self._failures:
+            self.invocations.append(_priced_invocation(self._cost))
+            raise EmptyModelContentError("the provider returned an empty reply")
+        return super().complete_structured(request, response_model)
+
+
+def test_parse_failing_call_cost_counts_toward_the_running_total(tmp_path: Path) -> None:
+    """A failed parse is paid spend: its record's cost enters the total."""
+    client = _PricedFailureClient(0.05, failures=1)
+
+    result = run_agent_loop(
+        client=client,
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="sys",
+        initial_user_message="analyze",
+        runner=_make_runner(tmp_path),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        budget_spec=BudgetSpec(max_cost_usd=1.0),
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.calls == 2
+    assert result.total_cost == 0.05
+
+
+def test_budget_halts_before_reprompting_a_costly_failed_call(tmp_path: Path) -> None:
+    """The cap counts the failed call and stops before the repair re-prompt."""
+    client = _PricedFailureClient(0.05, failures=100)
+
+    result = run_agent_loop(
+        client=client,
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="sys",
+        initial_user_message="analyze",
+        runner=_make_runner(tmp_path),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        budget_spec=BudgetSpec(max_cost_usd=0.01),
+    )
+
+    assert result.stop_reason == "budget_exceeded"
+    assert client.calls == 1

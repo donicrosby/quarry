@@ -4,6 +4,7 @@ from quarry.schemas import (
     BriefDocument,
     CandidateFinding,
     ModelInvocation,
+    ModelOutcome,
     Scan,
     ScanStatus,
     local_scan_profile,
@@ -102,6 +103,39 @@ def _invocation(
 
 
 def test_summarize_model_cost_totals_and_breakdown() -> None:
+    from datetime import UTC, datetime
+
+    def invocation(
+        outcome: ModelOutcome, token_input: int, token_output: int, cost: float
+    ) -> ModelInvocation:
+        return ModelInvocation(
+            id=f"id-{outcome}",
+            scan_id="scan-1",
+            workspace_id="local",
+            task_name="test",
+            role="hunt",
+            provider="test",
+            model="model",
+            outcome=outcome,
+            token_input=token_input,
+            token_output=token_output,
+            estimated_cost=cost,
+            created_at=datetime.now(UTC),
+        )
+
+    mixed = [
+        invocation("parsed", 10, 3, 0.01),
+        invocation("empty_content", 20, 4, 0.02),
+        invocation("malformed", 30, 5, 0.03),
+        invocation("truncated", 40, 6, 0.04),
+        invocation("provider_error", 50, 7, 0.05),
+    ]
+    mixed_summary = summarize_model_cost(mixed)
+    assert mixed_summary["calls"] == 5
+    assert mixed_summary["total_input_tokens"] == 150
+    assert mixed_summary["total_output_tokens"] == 25
+    assert mixed_summary["total_cost"] == sum(record.estimated_cost or 0 for record in mixed)
+
     invs = [
         _invocation(role="hunt", ti=100, to=20, cost=0.01),
         _invocation(role="hunt", ti=200, to=30, cost=0.02),

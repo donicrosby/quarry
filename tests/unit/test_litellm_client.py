@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import litellm
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from quarry_models.client import normalize_usage
 from quarry_models.litellm_client import LiteLLMModelClient
@@ -149,6 +149,166 @@ def test_normalize_usage_anthropic_shape() -> None:
         "cache_read_input_tokens": 128,
     }
     assert normalize_usage(usage) == (200, 40, 128)
+
+
+def _completion_from_stream(
+    content: str,
+    *,
+    finish_reason: str,
+    usage: dict[str, Any] | None = None,
+    response_cost: float | None = None,
+) -> Any:
+    from types import SimpleNamespace
+
+    hidden = {"response_cost": response_cost} if response_cost is not None else {}
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=finish_reason)
+        ],
+        usage=usage,
+        _hidden_params=hidden,
+    )
+
+
+def _stream(
+    content: str, usage: dict[str, Any], finish_reason: str = "stop"
+) -> list[dict[str, Any]]:
+    return [
+        _chunk({"role": "assistant", "content": content}),
+        _chunk({}, finish_reason=finish_reason),
+        _chunk({}, usage=usage),
+    ]
+
+
+def test_empty_content_records_usage_and_cost_before_raising() -> None:
+    usage = {"prompt_tokens": 100, "completion_tokens": 4}
+    completion = _completion_from_stream(
+        "", finish_reason="stop", usage=usage, response_cost=0.0123
+    )
+    client = LiteLLMModelClient()
+
+    with (
+        patch("litellm.completion", return_value=_stream("", usage)),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        pytest.raises(ValueError),
+    ):
+        client.complete_structured(_request(), HuntOutput)
+
+    assert len(client.invocations) == 1
+    invocation = client.invocations[0]
+    assert invocation.token_input == 100
+    assert invocation.token_output == 4
+    assert invocation.estimated_cost == 0.0123
+    assert invocation.outcome == "empty_content"
+    assert invocation.finish_reason == "stop"
+
+
+def test_streamed_parse_failure_records_usage_and_cost() -> None:
+    usage = {"prompt_tokens": 80, "completion_tokens": 7}
+    completion = _completion_from_stream(
+        "not json", finish_reason="stop", usage=usage, response_cost=0.004
+    )
+    client = LiteLLMModelClient()
+
+    with (
+        patch("litellm.completion", return_value=_stream("not json", usage)),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        pytest.raises(ValidationError),
+    ):
+        client.complete_structured(_request(), HuntOutput)
+
+    assert len(client.invocations) == 1
+    assert client.invocations[0].outcome == "malformed"
+    assert client.invocations[0].token_input == 80
+    assert client.invocations[0].token_output == 7
+    assert client.invocations[0].estimated_cost == 0.004
+
+
+def test_finish_reason_length_marks_invalid_content_as_truncated() -> None:
+    usage = {"prompt_tokens": 80, "completion_tokens": 7}
+    completion = _completion_from_stream("partial", finish_reason="length", usage=usage)
+    client = LiteLLMModelClient()
+
+    with (
+        patch("litellm.completion", return_value=_stream("partial", usage, "length")),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        pytest.raises(ValidationError),
+    ):
+        client.complete_structured(_request(), HuntOutput)
+
+    assert len(client.invocations) == 1
+    assert client.invocations[0].outcome == "truncated"
+    assert client.invocations[0].finish_reason == "length"
+
+
+def test_timeout_retry_records_each_attempt() -> None:
+    from litellm.exceptions import Timeout
+
+    calls = 0
+    usage = {"prompt_tokens": 10, "completion_tokens": 3}
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    valid = _completion_from_stream(content, finish_reason="stop", usage=usage)
+
+    def completion(**kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise Timeout(message="timeout", model="test", llm_provider="test")
+        return _stream(content, usage)
+
+    with (
+        patch("litellm.completion", side_effect=completion),
+        patch("litellm.stream_chunk_builder", return_value=valid),
+    ):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.parsed.title == "x"
+    assert calls == 2
+    assert len(client.invocations) == 2
+    assert client.invocations[0].outcome == "provider_error"
+    assert client.invocations[0].token_input == 0
+    assert client.invocations[0].token_output == 0
+    assert client.invocations[1].outcome == "parsed"
+
+
+def test_call_time_failure_records_partial_text_estimate() -> None:
+    client = LiteLLMModelClient()
+    partial = "partial output from provider"
+
+    def completion(**kwargs: Any) -> Any:
+        return _FailAfterChunkStream(partial)
+
+    with (
+        patch("litellm.completion", side_effect=completion),
+        patch("litellm.token_counter", side_effect=RuntimeError("counter unavailable")),
+        pytest.raises(RuntimeError),
+    ):
+        client.complete_structured(_request(), HuntOutput)
+
+    assert len(client.invocations) == 1
+    invocation = client.invocations[0]
+    assert invocation.outcome == "provider_error"
+    assert invocation.usage_estimated is True
+    assert invocation.token_input is not None and invocation.token_input > 0
+    assert invocation.token_output == len(partial) // 4
+
+
+class _FailAfterChunkStream:
+    def __init__(self, content: str) -> None:
+        self._chunks = iter([_chunk({"role": "assistant", "content": content})])
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __next__(self) -> Any:
+        try:
+            return next(self._chunks)
+        except StopIteration as exc:
+            raise RuntimeError("provider disconnected mid-stream") from exc
+
+    def close(self) -> None:
+        return None
 
 
 # ---------------------------------------------------------------------------

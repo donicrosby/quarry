@@ -30,7 +30,7 @@ from quarry.schemas import (
 from quarry_activities.hunt import hunt_activity, hunt_impl
 from quarry_models.loop import ToolCallRequest
 from quarry_models.mock_client import MockModelClient
-from quarry_models.types import BudgetSpec
+from quarry_models.types import BudgetSpec, ModelRequest, ModelResponse
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -207,7 +207,18 @@ def test_hunt_activity_budget_exhaustion(tmp_path: Path, monkeypatch: pytest.Mon
         findings=[],
         tool_calls=[ToolCallRequest(tool="grep", inputs={"pattern": "exec", "path": "."})],
     )
-    client = MockModelClient(default=looping_response)
+
+    class _PricedClient(MockModelClient):
+        """Records each turn at the configured per-iteration estimate."""
+
+        def complete_structured[T: BaseModel](
+            self, request: ModelRequest, response_model: type[T]
+        ) -> ModelResponse[T]:
+            response = super().complete_structured(request, response_model)
+            self.invocations[-1].estimated_cost = 0.001
+            return response
+
+    client = _PricedClient(default=looping_response)
     findings, _gaps = hunt_impl(
         task=task,
         repo_path=str(tmp_path),

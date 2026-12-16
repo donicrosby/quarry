@@ -90,7 +90,7 @@ that carries its work.
 
 ## 5. Build: every paid call is recorded
 
-- [ ] 5.1 Write the failing tests: an empty reply with `finish_reason=stop`
+- [x] 5.1 Write the failing tests: an empty reply with `finish_reason=stop`
   produces an invocation record carrying the usage chunk's tokens and cost and the
   outcome `empty_content`; a streamed call whose aggregated content fails to parse
   records `malformed` with the chunk's usage; a response with `finish_reason=length`
@@ -100,7 +100,21 @@ that carries its work.
   attempt; `summarize_model_cost` over a mix of outcomes equals the sum of the
   recorded calls; the loop's running cost counts a parse-failing call and halts
   `budget_exceeded` before re-prompting when the recorded cost reaches the cap.
-  Proof: the tests fail on the pre-change tree for the stated reasons.
+  Proof: the red run on the pre-change tree failed five client cases — the
+  record count was zero (`assert 0 == 1`) and no record carried `outcome` or
+  `finish_reason` — and the loop case at import (`EmptyModelContentError`
+  absent). The cases are
+  `test_empty_content_records_usage_and_cost_before_raising`,
+  `test_streamed_parse_failure_records_usage_and_cost`,
+  `test_finish_reason_length_marks_invalid_content_as_truncated`,
+  `test_timeout_retry_records_each_attempt`,
+  `test_call_time_failure_records_partial_text_estimate` in
+  `tests/unit/test_litellm_client.py`; the mixed-outcome totals in
+  `test_summarize_model_cost_totals_and_breakdown` in
+  `tests/unit/test_reporting_activity.py`; and
+  `test_parse_failing_call_cost_counts_toward_the_running_total` /
+  `test_budget_halts_before_reprompting_a_costly_failed_call` in
+  `tests/unit/test_agent_loop.py`.
 - [ ] 5.2 Implement the record-before-parse order in `complete_structured` with the
   outcome markers (`parsed`, `empty_content`, `malformed`, `truncated`,
   `provider_error`), the `outcome` and `finish_reason` fields on `ModelInvocation`
