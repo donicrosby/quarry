@@ -1,6 +1,7 @@
 """Tests for LiteLLMModelClient (LiteLLM is mocked — no network, no keys)."""
 
 import json
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -561,3 +562,31 @@ def test_a_call_time_provider_error_keeps_the_pre_change_fallback() -> None:
 
     assert response.parsed.title == "Secret"
     assert ["response_format" in call for call in fake.calls] == [True, False]
+
+
+def test_a_mid_stream_error_propagates_without_a_shape_fallback() -> None:
+    """An error raised while draining the stream burns the turn; it is not a shape probe."""
+    error = litellm.exceptions.APIConnectionError(
+        message="connection dropped", llm_provider="anthropic", model=_DEFAULT_MODEL
+    )
+
+    class _BrokenStream:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def __iter__(self) -> Iterator[Any]:
+            return self
+
+        def __next__(self) -> Any:
+            raise error
+
+        def close(self) -> None:
+            self.closed = True
+
+    broken = _BrokenStream()
+    fake = _ScriptedCompletion([broken])
+    with patch("litellm.completion", fake), pytest.raises(litellm.exceptions.APIConnectionError):
+        LiteLLMModelClient().complete_structured(_request(), HuntOutput)
+
+    assert len(fake.calls) == 1
+    assert broken.closed is True

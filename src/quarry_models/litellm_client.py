@@ -253,6 +253,14 @@ def _close_stream(stream: Any) -> None:
             _log.debug("closing the model stream failed", exc_info=True)
 
 
+class _StreamCreateFailed(Exception):
+    """The provider stream never opened; carries the create-time error."""
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 class LiteLLMModelClient:
     """A `ModelClient` that dispatches to providers through LiteLLM."""
 
@@ -310,7 +318,9 @@ class LiteLLMModelClient:
         }
         _seed_kwargs: dict[str, Any] = {"seed": self.seed} if self.seed is not None else {}
 
-        def _call(with_response_format: bool, *, timeout_seconds: int) -> tuple[Any, bool]:
+        def _attempt(
+            with_response_format: bool, *, timeout_seconds: int, probe_shape: bool
+        ) -> tuple[Any, bool]:
             # max_retries=0: the openai-client's implicit in-SDK retry is pinned
             # OFF — its Retry-After honoring can wait up to 60s per retry
             # (minutes-scale wall-clock bleed, cruft-purge proposal §1). The
@@ -327,18 +337,31 @@ class LiteLLMModelClient:
             }
             if with_response_format:
                 params["response_format"] = _response_format
-            stream = retry_completion(
-                lambda: litellm.completion(**params),
-                attempts=self.retry_attempts,
-                base_seconds=self.retry_base_seconds,
-                factor=self.retry_backoff_coefficient,
-                jitter_fraction=self.retry_jitter_fraction,
-                max_seconds=self.retry_max_seconds,
-            )
+            try:
+                stream = retry_completion(
+                    lambda: litellm.completion(**params),
+                    attempts=self.retry_attempts,
+                    base_seconds=self.retry_base_seconds,
+                    factor=self.retry_backoff_coefficient,
+                    jitter_fraction=self.retry_jitter_fraction,
+                    max_seconds=self.retry_max_seconds,
+                )
+            except Timeout:
+                raise
+            except Exception as exc:
+                # Only a stream that never opened can ask for the other shape;
+                # an error raised while draining it propagates instead, because
+                # the response already started and a re-request belongs to the
+                # next turn under the loop's corrective feedback.
+                if probe_shape:
+                    raise _StreamCreateFailed(exc) from exc
+                raise
             chunks = _collect_stream(stream)
             return aggregate_stream_chunks(chunks, messages=messages)
 
-        def _call_with_timeout_retry(with_response_format: bool) -> tuple[Any, bool]:
+        def _call_with_timeout_retry(
+            with_response_format: bool, *, probe_shape: bool
+        ) -> tuple[Any, bool]:
             """One attempt at the resolved deadline, one retry at twice it.
 
             ``litellm.Timeout`` is deliberately outside ``TRANSIENT_EXCEPTIONS``,
@@ -347,7 +370,11 @@ class LiteLLMModelClient:
             here alone, so client and loop retries cannot multiply.
             """
             try:
-                return _call(with_response_format, timeout_seconds=request.timeout_seconds)
+                return _attempt(
+                    with_response_format,
+                    timeout_seconds=request.timeout_seconds,
+                    probe_shape=probe_shape,
+                )
             except Timeout:
                 doubled = request.timeout_seconds * 2
                 _log.warning(
@@ -355,18 +382,24 @@ class LiteLLMModelClient:
                     request.timeout_seconds,
                     doubled,
                 )
-                return _call(with_response_format, timeout_seconds=doubled)
+                return _attempt(
+                    with_response_format, timeout_seconds=doubled, probe_shape=probe_shape
+                )
 
         try:
-            completion, usage_estimated = _call_with_timeout_retry(with_response_format=True)
+            completion, usage_estimated = _call_with_timeout_retry(
+                with_response_format=True, probe_shape=True
+            )
         except Timeout:
             # The timeout policy owns this failure. Falling back to the
             # unstructured shape here would multiply attempts and hand the loop
             # a different error than the one its burn path expects.
             raise
-        except Exception:
+        except _StreamCreateFailed:
             # Provider doesn't support response_format — fall back to unstructured.
-            completion, usage_estimated = _call_with_timeout_retry(with_response_format=False)
+            completion, usage_estimated = _call_with_timeout_retry(
+                with_response_format=False, probe_shape=False
+            )
 
         content = _content(completion)
         _log.debug("raw response [%s/%s]: %s", provider, model, content[:600])
