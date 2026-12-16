@@ -11,7 +11,10 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from quarry.schemas import RedactionStatus
+from quarry.schemas import (
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    RedactionStatus,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -133,6 +136,9 @@ class ModelRequest(BaseModel):
     # an hours-scale ceiling: it only ever fires on a genuinely hung request, not
     # on legitimately-slow generation.
     timeout_seconds: int = 3600
+    # Longest silence tolerated between chunks of one streamed turn; the loop
+    # overrides it from the role's resolved setting on every request.
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
     response_schema_name: str | None = None
     prompt_version: str = "v1"
     prompt_hash: str = ""

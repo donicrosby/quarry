@@ -50,10 +50,12 @@ that carries its work.
   `tests/unit/test_turn_deadline_defaults.py`,
   `tests/unit/test_litellm_client.py`, `tests/unit/test_agent_loop.py`, and
   `tests/unit/test_panel_config.py`.
-- [ ] 3.2 Implement the shared constants in `quarry/schemas.py`, derive all sixteen
+- [x] 3.2 Implement the shared constants in `quarry/schemas.py`, derive all sixteen
   default sites and the new idle field's resolution path, and add the client's
   timeout policy (one retry at double the deadline, no fallback on timeout, the
-  loop's burn unchanged). Proof: 3.1's tests pass.
+  loop's burn unchanged). Proof: 3.1's tests pass — the four test files green on
+  the tip, 47 tests in `test_agent_loop.py` + `test_litellm_client.py`, 5 in
+  `test_turn_deadline_defaults.py`, and the panel-default cases.
 - [ ] 3.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the

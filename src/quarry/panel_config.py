@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator
 
 from quarry.schemas import (
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
     AuthProfile,
     AuthProfileKind,
     AuthProfileSet,
@@ -69,7 +71,8 @@ class ModelTier(BaseModel):
     provider: Provider = Provider.MOCK
     model: str = ""
     rpm: int = 30
-    turn_timeout_seconds: int = 120
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
     # Prompt regime name (e.g. "refute" for a debater) — lets a tier run a distinct
     # prompt from the model that produced the candidate (ADR-021 independence, D2).
     prompt_regime: str = ""
@@ -94,10 +97,11 @@ class RoleConfig(BaseModel):
     provider: Provider = Provider.MOCK
     model: str = ""
     rpm: int = 30
-    # Per-turn model-call timeout. Chutes open-weight models can queue for
-    # minutes; 120 s is a fail-fast default that surfaces hangs quickly so the
-    # activity retries rather than blocking the entire scan.
-    turn_timeout_seconds: int = 120
+    # Per-turn model-call timeout (the shared default tolerates a reasoning
+    # model's slow tail); an override replaces it without changing the shape.
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS
+    # Longest silence tolerated between chunks of one streamed turn.
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
     # Per-role caps (also settable per tier). Unset = bounded only by global caps.
     tool_call_cap: int | None = None
     thinking_budget_tokens: int | None = None
@@ -128,6 +132,7 @@ def resolve_tier(role: RoleConfig, kind: TierKind) -> ModelTier | None:
             model=role.model,
             rpm=role.rpm,
             turn_timeout_seconds=role.turn_timeout_seconds,
+            stream_idle_timeout_seconds=role.stream_idle_timeout_seconds,
             tool_call_cap=role.tool_call_cap,
             thinking_budget_tokens=role.thinking_budget_tokens,
         )

@@ -27,7 +27,12 @@ from temporalio import activity
 
 from quarry.fingerprints import compute_sink_dedup_key
 from quarry.panel_config import DEFAULT_PANEL, RoleConfig
-from quarry.schemas import CandidateFinding, Provider
+from quarry.schemas import (
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
+    CandidateFinding,
+    Provider,
+)
 from quarry_activities.event_sink import make_event_sink
 from quarry_activities.model_cost import persist_model_invocations
 from quarry_artifacts.local import LocalArtifactStore
@@ -99,7 +104,8 @@ def dedup_impl(
     scan_log: list[str] | None = None,
     provider_policy: ProviderPolicy | None = None,
     event_sink: Any | None = None,
-    turn_timeout_seconds: int = 120,
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS,
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
     limiter: Any | None = None,
     artifact_root: str | None = None,
 ) -> list[CandidateFinding]:
@@ -185,6 +191,7 @@ def dedup_impl(
             provider_policy=provider_policy,
             event_sink=event_sink,
             turn_timeout_seconds=turn_timeout_seconds,
+            stream_idle_timeout_seconds=stream_idle_timeout_seconds,
             limiter=limiter,
             # Per-agent log: the dedup loop reuses the gapfill role, so its lines
             # live under the gapfill role path, keyed by this cluster's lead
@@ -300,6 +307,7 @@ def _deduplicate_activity_impl(
         provider_policy=policy,
         event_sink=make_event_sink(db_path, scan_id),
         turn_timeout_seconds=role_cfg.turn_timeout_seconds,
+        stream_idle_timeout_seconds=role_cfg.stream_idle_timeout_seconds,
         limiter=limiter,
         artifact_root=artifact_root,
     )

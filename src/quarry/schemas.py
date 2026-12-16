@@ -12,6 +12,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# Per-turn model deadline (seconds), the single source of truth for every site
+# that defaults one. A reasoning model's slow tail needs minutes of headroom: the
+# deadline is the total of a reasoning turn plus its answer, not one chunk.
+DEFAULT_TURN_TIMEOUT_SECONDS = 600
+# Longest silence tolerated between chunks of one streamed turn, before the
+# stream is treated as stalled. Also the single source of truth for its sites.
+DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS = 120
+
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
@@ -695,7 +703,8 @@ class ModelPanelEntry(BaseModel):
     provider: str
     model: str
     rate_limit_rpm: int = 30
-    turn_timeout_seconds: int = 120
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
     # Serialised ModelTier dicts (MDASH ensemble). Stored as plain dicts to keep
     # schemas.py free of a panel_config import (panel_config already imports this
     # module, so the reverse would be circular). Reconstructed into ModelTier by

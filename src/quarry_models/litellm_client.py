@@ -21,6 +21,7 @@ from litellm.exceptions import (
     InternalServerError,
     RateLimitError,
     ServiceUnavailableError,
+    Timeout,
 )
 from pydantic import BaseModel
 
@@ -42,6 +43,8 @@ _log = logging.getLogger(__name__)
 # Transient upstream failures worth a bounded seconds-scale retry (cruft-purge
 # §3.7): hosted chutes go cold and return 503/429 or drop connections.
 # Deterministic failures (400/401) are excluded — they surface immediately.
+# ``Timeout`` is deliberately absent: litellm's timeout has its own policy below
+# (one retry at double the deadline), so it must reach that policy unretried.
 TRANSIENT_EXCEPTIONS: tuple[type[Exception], ...] = (
     ServiceUnavailableError,
     RateLimitError,
@@ -179,7 +182,7 @@ class LiteLLMModelClient:
         }
         _seed_kwargs: dict[str, Any] = {"seed": self.seed} if self.seed is not None else {}
 
-        def _call(with_response_format: bool) -> Any:
+        def _call(with_response_format: bool, *, timeout_seconds: int) -> Any:
             # max_retries=0: the openai-client's implicit in-SDK retry is pinned
             # OFF — its Retry-After honoring can wait up to 60s per retry
             # (minutes-scale wall-clock bleed, cruft-purge proposal §1). The
@@ -188,7 +191,7 @@ class LiteLLMModelClient:
                 "model": model_string,
                 "messages": messages,
                 "temperature": self.temperature,
-                "timeout": request.timeout_seconds,
+                "timeout": timeout_seconds,
                 "max_retries": 0,
                 **_seed_kwargs,
             }
@@ -203,11 +206,35 @@ class LiteLLMModelClient:
                 max_seconds=self.retry_max_seconds,
             )
 
+        def _call_with_timeout_retry(with_response_format: bool) -> Any:
+            """One attempt at the resolved deadline, one retry at twice it.
+
+            ``litellm.Timeout`` is deliberately outside ``TRANSIENT_EXCEPTIONS``,
+            so each attempt is exactly one provider call. A second timeout
+            propagates to the loop, which burns the iteration; the policy lives
+            here alone, so client and loop retries cannot multiply.
+            """
+            try:
+                return _call(with_response_format, timeout_seconds=request.timeout_seconds)
+            except Timeout:
+                doubled = request.timeout_seconds * 2
+                _log.warning(
+                    "model call timed out at %ss; retrying once at %ss",
+                    request.timeout_seconds,
+                    doubled,
+                )
+                return _call(with_response_format, timeout_seconds=doubled)
+
         try:
-            completion = _call(with_response_format=True)
+            completion = _call_with_timeout_retry(with_response_format=True)
+        except Timeout:
+            # The timeout policy owns this failure. Falling back to the
+            # unstructured shape here would multiply attempts and hand the loop
+            # a different error than the one its burn path expects.
+            raise
         except Exception:
             # Provider doesn't support response_format — fall back to unstructured.
-            completion = _call(with_response_format=False)
+            completion = _call_with_timeout_retry(with_response_format=False)
 
         content = _content(completion)
         _log.debug("raw response [%s/%s]: %s", provider, model, content[:600])

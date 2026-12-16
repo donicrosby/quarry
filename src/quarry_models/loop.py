@@ -43,6 +43,8 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel, ValidationError, model_validator
 
 from quarry.schemas import (
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
     ActionReasoning,
     AgentLoopResult,
     AgentStep,
@@ -425,9 +427,12 @@ def run_agent_loop(
     # per-part hashes so loop-sourced invocations are verifiable.  When None, the
     # loop leaves the hashes empty exactly as before (backward compatible).
     prompt_provenance: PromptProvenance | None = None,
-    # Per-turn model-call wall-clock timeout.  Set to 120 s so Chutes queue
-    # delays surface as a retriable activity failure rather than a hung scan.
-    turn_timeout_seconds: int = 120,
+    # Per-turn model-call wall-clock timeout, resolving to the shared default
+    # when the caller names no override.
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS,
+    # Longest silence tolerated between chunks of one streamed turn; rides the
+    # same resolution path as the turn deadline.
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
     # Per-tier cap on the total number of tool calls this loop may issue (MDASH
     # per-role caps, task 1.3).  ``None`` = bounded only by ``max_iterations``.
     tool_call_cap: int | None = None,
@@ -637,6 +642,7 @@ def run_agent_loop(
             if provider_policy is not None:
                 req_kwargs["provider_policy"] = provider_policy
             req_kwargs["timeout_seconds"] = turn_timeout_seconds
+            req_kwargs["stream_idle_timeout_seconds"] = stream_idle_timeout_seconds
             request = ModelRequest(**req_kwargs)  # type: ignore[arg-type]
             _log.info("[%s turn=%d] → model", agent_kind, iteration)
             # Open models intermittently emit unparseable/non-conforming JSON.
