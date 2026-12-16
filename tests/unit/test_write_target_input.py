@@ -12,6 +12,7 @@ import base64
 import binascii
 import hashlib
 import json
+import struct
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -318,14 +319,15 @@ def test_parts_expand_hex_repeat_and_text_tail_to_exact_bytes_with_sha256(
     tool, root = _tool(tmp_path)
     repo = tmp_path / "repo"
     repo.mkdir()
-    expected = b"\x7fELF\x02\x01\x01" + (b"\x00" * 16) + b"PAYLOAD"
+    elf_header = _canonical_elf64_core()
+    expected = elf_header + (b"\x00" * 16) + b"PAYLOAD"
 
     record = _runner(tool, repo).run(
         tool.name,
         {
             "encoding": "parts",
             "content_parts": [
-                {"kind": "hex", "data": "7f 45 4c 46 02 01 01"},
+                {"kind": "hex", "data": elf_header.hex()},
                 {"kind": "repeat", "byte": 0, "count": 16},
                 {"kind": "text", "text": "PAYLOAD"},
             ],
@@ -523,3 +525,417 @@ def test_base64_run_slip_and_unknown_encoding_errors_point_at_parts(tmp_path: Pa
 
     with pytest.raises(ValueError, match="encoding must be one of.*'parts'"):
         runner.run(tool.name, {"encoding": "base32", "content": "AAAA"})
+
+
+# ---------------------------------------------------------------------------
+# Structural sanity checks: bounded, magic-keyed, refuse and never repair
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> LocalArtifactStore:
+    return LocalArtifactStore(str(tmp_path / "artifacts"))
+
+
+def _canonical_elf64_core() -> bytes:
+    """A canonical 64-byte little-endian ELF64 ET_CORE header with no tables."""
+    header = b"\x7fELF" + struct.pack(
+        "<BBBBB7sHHIQQQIHHHHHH",
+        2,  # EI_CLASS: ELFCLASS64
+        1,  # EI_DATA: ELFDATA2LSB
+        1,  # EI_VERSION: EV_CURRENT
+        0,  # EI_OSABI
+        0,  # EI_ABIVERSION
+        b"\x00" * 7,  # EI_PAD
+        4,  # e_type: ET_CORE
+        62,  # e_machine: EM_X86_64
+        1,  # e_version
+        0,  # e_entry
+        0,  # e_phoff
+        0,  # e_shoff
+        0,  # e_flags
+        64,  # e_ehsize
+        56,  # e_phentsize
+        0,  # e_phnum
+        64,  # e_shentsize
+        0,  # e_shnum
+        0,  # e_shstrndx
+    )
+    assert len(header) == 64
+    return header
+
+
+def _elf32_big_endian_arm_exec() -> bytes:
+    """A canonical 52-byte big-endian ELF32 ET_EXEC header for ARM."""
+    header = b"\x7fELF" + struct.pack(
+        ">BBBBB7sHHIIIIIHHHHHH",
+        1,  # EI_CLASS: ELFCLASS32
+        2,  # EI_DATA: ELFDATA2MSB
+        1,  # EI_VERSION: EV_CURRENT
+        0,  # EI_OSABI
+        0,  # EI_ABIVERSION
+        b"\x00" * 7,  # EI_PAD
+        2,  # e_type: ET_EXEC
+        40,  # e_machine: EM_ARM
+        1,  # e_version
+        0x10000,  # e_entry
+        0,  # e_phoff
+        0,  # e_shoff
+        0,  # e_flags
+        52,  # e_ehsize
+        32,  # e_phentsize
+        0,  # e_phnum
+        40,  # e_shentsize
+        0,  # e_shnum
+        0,  # e_shstrndx
+    )
+    assert len(header) == 52
+    return header
+
+
+def _measured_shifted_elf_head() -> bytes:
+    """The measured broken ELF head: one extra ident pad byte shifts e_type to 768."""
+    head = bytes.fromhex("7f454c46" + "020101" + "00" * 10 + "0300" + "3e00" + "01000000")
+    return head + b"\x00" * (64 - len(head))
+
+
+def _encoded_inputs(blob: bytes, encoding: str) -> dict[str, Any]:
+    if encoding == "hex":
+        return {"encoding": "hex", "content": blob.hex()}
+    if encoding == "base64":
+        return {"encoding": "base64", "content": base64.b64encode(blob).decode("ascii")}
+    if encoding == "text":
+        return {"encoding": "text", "content": blob.decode("utf-8")}
+    if encoding == "parts":
+        return {"encoding": "parts", "content_parts": [{"kind": "hex", "data": blob.hex()}]}
+    raise AssertionError(f"unexpected encoding {encoding!r}")
+
+
+def _assert_check_refused(
+    tmp_path: Path,
+    tool: WriteTargetInputTool,
+    inputs: dict[str, Any],
+    *,
+    check: str,
+    fragments: tuple[str, ...],
+) -> str:
+    with pytest.raises(ValueError) as excinfo:
+        tool.run(inputs, tmp_path)
+    message = str(excinfo.value)
+    assert check in message
+    for fragment in fragments:
+        assert fragment in message
+    assert "rebuild" in message
+    assert "parts" in message
+    assert "nothing was stored" in message
+    _assert_nothing_stored(tool, str(tmp_path / "artifacts"))
+    return message
+
+
+@pytest.mark.parametrize("encoding", ["text", "base64", "hex", "parts"])
+def test_measured_broken_elf_head_is_refused_naming_e_type_and_the_shift(
+    tmp_path: Path, store: LocalArtifactStore, encoding: str
+) -> None:
+    """An extra ident pad byte keeps EI_PAD zero and shifts e_type to 768; nothing is stored."""
+    blob = _measured_shifted_elf_head()
+    assert blob.startswith(b"\x7fELF\x02\x01\x01")
+    assert blob[9:16] == b"\x00" * 7
+    assert int.from_bytes(blob[16:18], "little") == 768
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        _encoded_inputs(blob, encoding),
+        check="elf-type",
+        fragments=("e_type", "768", "shift"),
+    )
+
+
+@pytest.mark.parametrize("encoding", ["text", "base64", "hex", "parts"])
+def test_a_canonical_elf_core_header_passes_and_stores_byte_identical(
+    tmp_path: Path, store: LocalArtifactStore, encoding: str
+) -> None:
+    """A canonical ELF64 ET_CORE header is accepted and stored byte-identical."""
+    blob = _canonical_elf64_core()
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    result = json.loads(tool.run(_encoded_inputs(blob, encoding), tmp_path))
+
+    assert store.get_bytes(tool.written[-1]) == blob
+    assert result["sha256"] == hashlib.sha256(blob).hexdigest()
+    assert result["size_bytes"] == len(blob)
+
+
+@pytest.mark.parametrize(
+    ("offset", "value", "field"),
+    [
+        (4, 0, "e_ident[4]"),
+        (4, 3, "e_ident[4]"),
+        (5, 0, "e_ident[5]"),
+        (5, 3, "e_ident[5]"),
+        (6, 0, "e_ident[6]"),
+        (6, 2, "e_ident[6]"),
+    ],
+)
+def test_elf_ident_contradictions_are_refused_naming_the_field(
+    tmp_path: Path, store: LocalArtifactStore, offset: int, value: int, field: str
+) -> None:
+    """elf-ident refuses an unknown class, data encoding or version, naming e_ident."""
+    blob = bytearray(_canonical_elf64_core())
+    blob[offset] = value
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": bytes(blob).hex()},
+        check="elf-ident",
+        fragments=(field,),
+    )
+
+
+def test_a_nonzero_elf_ident_pad_byte_is_refused_naming_ei_pad(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """elf-pad refuses a non-zero byte in EI_PAD (e_ident[9:16])."""
+    blob = bytearray(_canonical_elf64_core())
+    blob[9] = 1
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": bytes(blob).hex()},
+        check="elf-pad",
+        fragments=("e_ident[9:16]", "EI_PAD"),
+    )
+
+
+def test_an_unknown_elf_type_is_refused_naming_e_type(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """elf-type refuses an e_type outside {1, 2, 3, 4}."""
+    blob = bytearray(_canonical_elf64_core())
+    struct.pack_into("<H", blob, 16, 5)
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": bytes(blob).hex()},
+        check="elf-type",
+        fragments=("e_type", "5"),
+    )
+
+
+def test_a_wrong_elf_ehsize_is_refused_naming_e_ehsize(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """elf-ehsize refuses an e_ehsize that does not match the declared class."""
+    blob = bytearray(_canonical_elf64_core())
+    struct.pack_into("<H", blob, 52, 52)
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": bytes(blob).hex()},
+        check="elf-ehsize",
+        fragments=("e_ehsize", "52", "64"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("table", "phoff", "shoff", "phnum", "shnum", "size"),
+    [
+        ("program", 64, 0, 1, 0, 64),
+        ("section", 0, 64, 0, 1, 64),
+        ("header", 0, 0, 0, 0, 56),
+    ],
+)
+def test_elf_tables_past_the_payload_are_refused_naming_the_table(
+    tmp_path: Path,
+    store: LocalArtifactStore,
+    table: str,
+    phoff: int,
+    shoff: int,
+    phnum: int,
+    shnum: int,
+    size: int,
+) -> None:
+    """elf-tables refuses declared program/section tables or e_ehsize past the payload."""
+    blob = bytearray(_canonical_elf64_core())
+    struct.pack_into("<Q", blob, 32, phoff)
+    struct.pack_into("<Q", blob, 40, shoff)
+    struct.pack_into("<H", blob, 56, phnum)
+    struct.pack_into("<H", blob, 60, shnum)
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    fragments = {
+        "program": ("e_phoff", "e_phnum"),
+        "section": ("e_shoff", "e_shnum"),
+        "header": ("e_ehsize",),
+    }[table]
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": bytes(blob[:size]).hex()},
+        check="elf-tables",
+        fragments=fragments,
+    )
+
+
+@pytest.mark.parametrize(
+    ("magic", "endian", "header_size"),
+    [
+        (b"\xfe\xed\xfa\xce", ">", 28),
+        (b"\xce\xfa\xed\xfe", "<", 28),
+        (b"\xfe\xed\xfa\xcf", ">", 32),
+        (b"\xcf\xfa\xed\xfe", "<", 32),
+    ],
+)
+def test_macho_commands_past_the_payload_are_refused_naming_sizeofcmds(
+    tmp_path: Path, store: LocalArtifactStore, magic: bytes, endian: str, header_size: int
+) -> None:
+    """macho-commands refuses a thin Mach-O whose load commands extend past the bytes."""
+    blob = magic + struct.pack(f"{endian}7I", 0x01000007, 3, 2, 1, 64, 0, 0)[: header_size - 4]
+    assert len(blob) == header_size
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": blob.hex()},
+        check="macho-commands",
+        fragments=("sizeofcmds",),
+    )
+
+
+def test_macho_fat_contradictions_are_refused_naming_nfat_arch_or_the_slice(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """macho-fat refuses nfat_arch == 0 and an arch slice past the payload."""
+    zero_arch = bytes.fromhex("cafebabe00000000")
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": zero_arch.hex()},
+        check="macho-fat",
+        fragments=("nfat_arch",),
+    )
+
+    past_slice = bytes.fromhex("cafebabe") + struct.pack(">6I", 1, 0x01000007, 3, 4096, 128, 0)
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": past_slice.hex()},
+        check="macho-fat",
+        fragments=("offset", "size"),
+    )
+
+
+def test_valid_macho_thin_and_fat_headers_pass_byte_identical(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """Structurally consistent thin and fat Mach-O payloads are stored byte-identical."""
+    thin = (
+        b"\xcf\xfa\xed\xfe"
+        + struct.pack("<7I", 0x01000007, 3, 2, 1, 16, 0, 0)
+        + b"\x01\x00\x00\x00\x10\x00\x00\x00"
+        + b"\x00" * 8
+    )
+    fat = bytes.fromhex("cafebabe") + struct.pack(">6I", 1, 0x01000007, 3, 28, 8, 0) + b"\x00" * 8
+    for index, blob in enumerate((thin, fat)):
+        tool = WriteTargetInputTool(
+            store=store, scan_id="scan-1", candidate_finding_id=f"cf-macho-{index}"
+        )
+        tool.run({"encoding": "hex", "content": blob.hex()}, tmp_path)
+        assert store.get_bytes(tool.written[-1]) == blob
+
+
+@pytest.mark.parametrize(
+    ("blob", "fragments"),
+    [
+        (b"\x30", ("length",)),
+        (b"\x30\x05\x01\x02", ("5",)),
+        (b"\x30\x82\x01\x00" + b"\x00" * 10, ("256",)),
+        (b"\x30\x80\x00\x00", ("indefinite",)),
+        (b"\x30\x82\x01", ("length",)),
+    ],
+)
+def test_der_length_contradictions_are_refused_naming_the_length(
+    tmp_path: Path, store: LocalArtifactStore, blob: bytes, fragments: tuple[str, ...]
+) -> None:
+    """der-length refuses an unreadable or over-long outer SEQUENCE length."""
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    _assert_check_refused(
+        tmp_path,
+        tool,
+        {"encoding": "hex", "content": blob.hex()},
+        check="der-length",
+        fragments=fragments,
+    )
+
+
+def test_a_der_sequence_with_trailing_bytes_passes_byte_identical(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """A DER SEQUENCE whose declared length is shorter than the payload is not refused."""
+    blob = bytes.fromhex("3003020105") + b"TRAILING"
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    tool.run({"encoding": "hex", "content": blob.hex()}, tmp_path)
+
+    assert store.get_bytes(tool.written[-1]) == blob
+
+
+def test_a_payload_matching_no_known_signature_is_stored_unchecked(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """Bytes with no ELF, Mach-O or DER magic are stored without structural checks."""
+    blob = b"\x89PNG\r\n\x1a\n" + b"\xff\x00" * 32
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    tool.run({"encoding": "base64", "content": base64.b64encode(blob).decode()}, tmp_path)
+
+    assert store.get_bytes(tool.written[-1]) == blob
+
+
+def test_a_valid_elf_of_another_architecture_passes_byte_identical(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """A big-endian 32-bit ARM ET_EXEC header passes: checks refuse structure, not intent."""
+    blob = _elf32_big_endian_arm_exec()
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    tool.run({"encoding": "hex", "content": blob.hex()}, tmp_path)
+
+    assert store.get_bytes(tool.written[-1]) == blob
+
+
+def test_no_structural_check_repairs_or_rewrites_a_byte(
+    tmp_path: Path, store: LocalArtifactStore
+) -> None:
+    """OSABI/ABIVERSION bytes are not zeroed, and a stray pad byte is never stripped."""
+    linux_elf = bytearray(_canonical_elf64_core())
+    linux_elf[7] = 3  # EI_OSABI: ELFOSABI_LINUX
+    linux_elf[8] = 1  # EI_ABIVERSION
+    tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-1")
+
+    tool.run({"encoding": "hex", "content": bytes(linux_elf).hex()}, tmp_path)
+    assert store.get_bytes(tool.written[-1]) == bytes(linux_elf)
+    stored_before = sorted(path for path in (tmp_path / "artifacts").rglob("*") if path.is_file())
+
+    refused_tool = WriteTargetInputTool(store=store, scan_id="scan-1", candidate_finding_id="cf-2")
+    with pytest.raises(ValueError) as excinfo:
+        refused_tool.run(
+            {"encoding": "hex", "content": _measured_shifted_elf_head().hex()}, tmp_path
+        )
+    assert "e_type" in str(excinfo.value)
+    assert refused_tool.written == []
+    assert sorted(path for path in (tmp_path / "artifacts").rglob("*") if path.is_file()) == (
+        stored_before
+    )

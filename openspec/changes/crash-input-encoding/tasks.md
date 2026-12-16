@@ -81,7 +81,7 @@ the commit that carries its work.
 
 ## 5. Build: the structural sanity checks
 
-- [ ] 5.1 Write the failing tests: the measured broken ELF head (extra ident pad byte,
+- [x] 5.1 Write the failing tests: the measured broken ELF head (extra ident pad byte,
   `e_type` reads 768) is refused naming `e_type` and the shift with nothing stored; a
   canonical ELF core header passes and stores byte-identical; each bounded check (`elf-ident`,
   `elf-pad`, `elf-type`, `elf-ehsize`, `elf-tables`, `macho-commands`, `macho-fat`,
@@ -89,12 +89,14 @@ the commit that carries its work.
   known signature is stored unchecked; a structurally valid ELF of another architecture passes
   (the checks refuse structure, not intent); no check repairs a byte. Proof: the tests fail on
   the pre-checks tree for the stated reasons.
-- [ ] 5.2 Implement the bounded check list in the write tool, applied to the decoded or
+- [x] 5.2 Implement the bounded check list in the write tool, applied to the decoded or
   expanded bytes of any encoding before storage: magic-keyed dispatch, each refusal names the
   field and the fix, nothing stored, never a guessed byte. Proof: 5.1's tests pass.
 - [ ] 5.3 Whole-suite proof on the group's tip: all of `tests/unit` and `tests/golden`
   (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts recorded;
   `pre-commit run --all-files` passes; the publication scan over the group's range is clean.
+  - Checks-only commit runs ruff, pyright, vulture and the touched and importing test files;
+    the whole suites run once at the chain tip on the chain's proof card.
 
 ## 6. Review
 
