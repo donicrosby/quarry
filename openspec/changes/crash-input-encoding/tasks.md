@@ -73,7 +73,7 @@ the commit that carries its work.
   parts example, and move the turn's version constant to `1.2.0` (`1.0.0` and `1.1.0` stay
   unchanged). Update the run-slip and unknown-encoding error texts to point at `parts`.
   Proof: 4.1's tests pass.
-- [ ] 4.3 Whole-suite proof on the group's tip: all of `tests/unit` and `tests/golden`
+- [x] 4.3 Whole-suite proof on the group's tip: all of `tests/unit` and `tests/golden`
   (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts recorded;
   `pre-commit run --all-files` passes; the publication scan over the group's range is clean.
   - Grammar-only commit runs ruff, pyright, prompt-lint and the touched test files; the
@@ -92,7 +92,7 @@ the commit that carries its work.
 - [x] 5.2 Implement the bounded check list in the write tool, applied to the decoded or
   expanded bytes of any encoding before storage: magic-keyed dispatch, each refusal names the
   field and the fix, nothing stored, never a guessed byte. Proof: 5.1's tests pass.
-- [ ] 5.3 Whole-suite proof on the group's tip: all of `tests/unit` and `tests/golden`
+- [x] 5.3 Whole-suite proof on the group's tip: all of `tests/unit` and `tests/golden`
   (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts recorded;
   `pre-commit run --all-files` passes; the publication scan over the group's range is clean.
   - Checks-only commit runs ruff, pyright, vulture and the touched and importing test files;
@@ -100,13 +100,13 @@ the commit that carries its work.
 
 ## 6. Review
 
-- [ ] 6.1 Independent review of the encoding contract passes: the whole suites re-run
+- [x] 6.1 Independent review of the encoding contract passes: the whole suites re-run
   independently on the group's tip, counts recorded, and `tasks.md` checked against the diff
   both ways.
-- [ ] 6.2 Independent review of the composition grammar passes: the whole suites re-run
+- [x] 6.2 Independent review of the composition grammar passes: the whole suites re-run
   independently on the group's tip, counts recorded, and `tasks.md` checked against the diff
   both ways.
-- [ ] 6.3 Independent review of the structural sanity checks passes: the whole suites re-run
+- [x] 6.3 Independent review of the structural sanity checks passes: the whole suites re-run
   independently on the group's tip, counts recorded, and `tasks.md` checked against the diff
   both ways.
 
