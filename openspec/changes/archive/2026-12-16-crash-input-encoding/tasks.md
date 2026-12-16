@@ -112,7 +112,7 @@ the commit that carries its work.
 
 ## 7. Archive through the CLI
 
-- [ ] 7.1 Archive on the landing branch: `validate crash-input-encoding --strict`, then
+- [x] 7.1 Archive on the landing branch: `validate crash-input-encoding --strict`, then
   `archive crash-input-encoding --yes` (clock pinned to UTC), and the store gate prints
   `openspec: OK` after the archive. Proof: the archive commit and the gate output; the pull
   request and merge carry the final proof, so this box stays open until the merge.
