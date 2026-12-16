@@ -28,7 +28,7 @@ the commit that carries its work.
 
 ## 3. Build: the encoding contract
 
-- [ ] 3.1 Write the failing tests: `text`, `base64` and `hex` each decode to exact bytes and
+- [x] 3.1 Write the failing tests: `text`, `base64` and `hex` each decode to exact bytes and
   an accepted payload is byte-identical with its sha256 recorded; a base64 payload with a
   trailing newline decodes; a fenced base64 payload decodes; a base64 payload missing one
   padding character is completed; a payload one character short in a uniform run is refused
@@ -42,14 +42,14 @@ the commit that carries its work.
   non-hex strings), not the large captured bytes. Update the existing unknown-encoding test,
   which used `hex` as its example. Proof: the tests fail on the pre-change tree for the
   stated reasons.
-- [ ] 3.2 Extend the `encoding` enum to `{text, base64, hex}` and implement the decode
+- [x] 3.2 Extend the `encoding` enum to `{text, base64, hex}` and implement the decode
   contract in the write tool: the raw-byte guard, safe base64 normalization (strip
   whitespace/fences/non-alphabet, complete padding, refuse remainder 1), whitespace-only hex
   normalization, and the actionable error texts from the design. Add `crash_input.1.1.0.j2`
   naming `text`, `base64`, `hex` and the choice rule (the grammar build adds `parts` in
   `1.2.0`), and move the turn's version constant to `1.1.0` (the shipped `1.0.0` file stays
   unchanged). Proof: 3.1's tests pass.
-- [ ] 3.3 Whole-suite proof on the group's tip: all of `tests/unit` and `tests/golden`
+- [x] 3.3 Whole-suite proof on the group's tip: all of `tests/unit` and `tests/golden`
   (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts recorded;
   `pre-commit run --all-files` passes; the publication scan over the group's range is clean.
 

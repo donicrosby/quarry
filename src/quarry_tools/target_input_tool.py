@@ -1,7 +1,7 @@
 """write_target_input — store a candidate crash input as a quarantined artifact.
 
 The prove loop's tool contract for memory-safety work: the model proposes BYTES
-(text or base64), never a command and never a path. The tool decodes, enforces
+(text, base64 or hex), never a command and never a path. The tool decodes, enforces
 the per-kind size cap, and stores the bytes through the quarantine pipeline
 (sha256 recorded, no execute bits, local-only unless the operator opted in). It
 spawns nothing and writes nothing into the scanned repository.
@@ -26,8 +26,10 @@ from quarry.schemas import ArtifactKind, ArtifactRef
 from quarry_artifacts.quarantine import put_quarantined_artifact
 from quarry_artifacts.store import ArtifactStore
 
-#: Encodings the tool accepts. ``text`` is UTF-8; ``base64`` is raw bytes.
-SUPPORTED_ENCODINGS: frozenset[str] = frozenset({"text", "base64"})
+#: Encodings the tool accepts. ``text`` is UTF-8; ``base64`` and ``hex`` encode bytes.
+SUPPORTED_ENCODINGS: frozenset[str] = frozenset({"text", "base64", "hex"})
+
+_BASE64_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
 
 
 class WriteTargetInputTool:
@@ -48,7 +50,7 @@ class WriteTargetInputTool:
             "encoding": {
                 "type": "string",
                 "enum": sorted(SUPPORTED_ENCODINGS),
-                "description": "'text' for UTF-8 content, 'base64' for raw bytes",
+                "description": "'text' for UTF-8, 'base64' or 'hex' for raw bytes",
             },
             "content": {
                 "type": "string",
@@ -95,9 +97,57 @@ class WriteTargetInputTool:
 
         if encoding == "text":
             data = content.encode("utf-8")
+        elif encoding == "hex":
+            normalized = "".join(content.split())
+            if len(normalized) % 2:
+                msg = (
+                    f"hex content has {len(normalized)} digits, an odd number; "
+                    "each byte needs two hex digits; nothing was stored"
+                )
+                raise ValueError(msg)
+            invalid = next(
+                (char for char in normalized if char not in "0123456789abcdefABCDEF"),
+                None,
+            )
+            if invalid is not None:
+                msg = (
+                    f"content is not valid hex (character {invalid!r} is not a hex digit); "
+                    "use only 0-9 and a-f; nothing was stored"
+                )
+                raise ValueError(msg)
+            data = bytes.fromhex(normalized)
         else:
+            if any(
+                not char.isascii() or ((ord(char) < 32 or ord(char) == 127) and not char.isspace())
+                for char in content
+            ):
+                msg = (
+                    "content looks like raw bytes, not base64; encode them, or use "
+                    "encoding 'text' or 'hex'; nothing was stored"
+                )
+                raise ValueError(msg)
+            normalized = content
+            for fence in ("```", "~~~"):
+                normalized = normalized.replace(fence, "")
+            normalized = "".join(
+                line for line in normalized.splitlines() if line.strip().lower() != "base64"
+            )
+            normalized = "".join(
+                char for char in normalized if char.isspace() or char in _BASE64_ALPHABET
+            )
+            normalized = "".join(normalized.split())
+            data_length = len(normalized.rstrip("="))
+            if data_length % 4 == 1:
+                msg = (
+                    "base64 length cannot decode (1 more than a multiple of 4); "
+                    "a character was likely lost in a repeated run — use encoding 'hex' "
+                    "or 'text'; nothing was stored"
+                )
+                raise ValueError(msg)
+            padding = len(normalized) - data_length
+            normalized = normalized[:data_length] + "=" * max(padding, -data_length % 4)
             try:
-                data = base64.b64decode(content, validate=True)
+                data = base64.b64decode(normalized, validate=True)
             except (binascii.Error, ValueError) as exc:
                 msg = (
                     f"content is not valid base64 ({exc}); nothing was stored and "
