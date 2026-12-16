@@ -1705,6 +1705,9 @@ class ModelInvocation(BaseModel):
     token_input: int | None = None
     token_output: int | None = None
     cached_tokens: int | None = None
+    # True when the tokens were counted locally because the provider sent no
+    # usage chunk; the budget cap must never read an estimated turn as free.
+    usage_estimated: bool = False
     estimated_cost: float | None = None
     scrubber_hits: int = 0
     redaction_status: RedactionStatus = RedactionStatus.UNKNOWN

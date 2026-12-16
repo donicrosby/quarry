@@ -164,6 +164,7 @@ class ModelResponse[T: BaseModel](BaseModel):
     token_input: int | None = None
     token_output: int | None = None
     cached_tokens: int | None = None
+    usage_estimated: bool = False
     estimated_cost: float | None = None
     finish_reason: str | None = None
     redaction_status: RedactionStatus = RedactionStatus.UNKNOWN

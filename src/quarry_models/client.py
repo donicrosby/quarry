@@ -68,6 +68,7 @@ def build_invocation(
     estimated_cost: float | None,
     scrubber_hits: int,
     redaction_status: RedactionStatus,
+    usage_estimated: bool = False,
 ) -> ModelInvocation:
     """Build the provenance record for one model call."""
     return ModelInvocation(
@@ -89,6 +90,7 @@ def build_invocation(
         token_input=token_input,
         token_output=token_output,
         cached_tokens=cached_tokens,
+        usage_estimated=usage_estimated,
         estimated_cost=estimated_cost,
         scrubber_hits=scrubber_hits,
         redaction_status=redaction_status,

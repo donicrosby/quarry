@@ -76,11 +76,13 @@ that carries its work.
   fakes in `tests/unit/test_agent_loop.py` and `tests/unit/test_retry_backoff.py`
   raise `AttributeError: 'list' object has no attribute 'choices'` and the missing
   `aggregate_stream_chunks` import on the pre-change client.
-- [ ] 4.2 Implement streamed dispatch (`stream=True`,
+- [x] 4.2 Implement streamed dispatch (`stream=True`,
   `stream_options={"include_usage": True}`), aggregation via litellm's
   `stream_chunk_builder`, the usage provenance check and marked estimate
   (`usage_estimated` on `ModelInvocation` and `ModelResponse`), with the protocol
-  and `MockModelClient` unchanged. Proof: 4.1's tests pass.
+  and `MockModelClient` unchanged. Proof: 4.1's tests pass — the three touched
+  test files green on the tip (63 passed), and the 21 importer test files green
+  (274 passed).
 - [ ] 4.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the

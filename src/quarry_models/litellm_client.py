@@ -33,7 +33,7 @@ from quarry_models.client import (
     resolve_artifact_backend,
     resolve_provider_model,
 )
-from quarry_models.types import ModelRequest, ModelResponse
+from quarry_models.types import CHARS_PER_TOKEN, ModelRequest, ModelResponse
 
 if TYPE_CHECKING:
     from quarry_artifacts.store import ArtifactStore
@@ -125,6 +125,134 @@ def retry_completion(
     raise last_error
 
 
+def aggregate_stream_chunks(
+    chunks: list[Any], *, messages: list[dict[str, Any]]
+) -> tuple[Any, bool]:
+    """Aggregate collected stream *chunks* into one completion-shaped response.
+
+    Returns the aggregated response and whether its usage was estimated. The
+    provider's own usage chunk wins when one arrived; otherwise the usage is
+    counted here — before the caller prices the response — so a stream without a
+    usage chunk is never recorded as a free turn.
+
+    The aggregation itself is litellm's ``stream_chunk_builder``: it assembles
+    content, reasoning and indexed tool-call deltas into the same
+    ``choices[0].message`` / ``usage`` / ``finish_reason`` shape a non-streamed
+    completion carries, so the parse path downstream is unchanged.
+    """
+    if not chunks:
+        raise ValueError("streamed completion yielded no chunks")
+    completion: Any = litellm.stream_chunk_builder(chunks, messages=messages)
+    if completion is None:
+        raise ValueError("streamed completion produced no aggregatable chunks")
+    if any(_chunk_usage(chunk) is not None for chunk in chunks):
+        return completion, False
+    _apply_streamed_usage_estimate(completion, chunks=chunks, messages=messages)
+    return completion, True
+
+
+def _chunk_usage(chunk: Any) -> dict[str, Any] | None:
+    """The usage mapping a streamed *chunk* carries, or None when it carries none."""
+    if isinstance(chunk, dict):
+        usage: Any = cast("dict[str, Any]", chunk).get("usage")
+    else:
+        usage = getattr(chunk, "usage", None)
+    if isinstance(usage, dict):
+        return cast("dict[str, Any]", usage) if usage else None
+    dump = getattr(usage, "model_dump", None)
+    if callable(dump):
+        dumped: Any = dump()
+        if isinstance(dumped, dict):
+            return cast("dict[str, Any]", dumped) if dumped else None
+    return None
+
+
+def _chunk_model(chunks: list[Any]) -> str:
+    first = chunks[0]
+    if isinstance(first, dict):
+        model: Any = cast("dict[str, Any]", first).get("model")
+    else:
+        model = getattr(first, "model", None)
+    return model if isinstance(model, str) else ""
+
+
+def _apply_streamed_usage_estimate(
+    completion: Any, *, chunks: list[Any], messages: list[dict[str, Any]]
+) -> None:
+    """Replace the aggregated response's usage with a counted, marked estimate.
+
+    The stream carried no usage chunk, so the tokens are counted here: the
+    request messages, and the aggregated output — content plus reasoning,
+    because reasoning is generated output. A counter that yields zero for
+    non-empty text, or fails outright, falls back to the shared
+    ``CHARS_PER_TOKEN`` heuristic so a paid turn is never recorded as free.
+    Applied before the caller prices the response, so pricing sees the estimate.
+    """
+    model = _chunk_model(chunks)
+    message = completion.choices[0].message
+    content = message.content if isinstance(message.content, str) else ""
+    reasoning = getattr(message, "reasoning_content", None)
+    output_text = content + (reasoning if isinstance(reasoning, str) else "")
+    prompt_tokens = _count_tokens(lambda: litellm.token_counter(model=model, messages=messages))
+    completion_tokens = _count_tokens(
+        lambda: litellm.token_counter(model=model, text=output_text, count_response_tokens=True)
+    )
+    if prompt_tokens == 0 and messages:
+        prompt_tokens = (
+            sum(len(str(message_.get("content") or "")) for message_ in messages) // CHARS_PER_TOKEN
+        )
+    if completion_tokens == 0 and output_text:
+        completion_tokens = len(output_text) // CHARS_PER_TOKEN
+    usage = getattr(completion, "usage", None)
+    if usage is None:
+        completion.usage = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        }
+        return
+    usage.prompt_tokens = prompt_tokens
+    usage.completion_tokens = completion_tokens
+    usage.total_tokens = prompt_tokens + completion_tokens
+
+
+def _count_tokens(counter: Callable[[], Any]) -> int:
+    """Run *counter*, reading a failure or a non-positive count as zero."""
+    try:
+        value = counter()
+    except Exception:
+        return 0
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def _collect_stream(stream: Any) -> list[Any]:
+    """Drain a provider stream into its chunks, closing it on every path."""
+    chunks: list[Any] = []
+    try:
+        for chunk in stream:
+            chunks.append(chunk)
+    finally:
+        _close_stream(stream)
+    return chunks
+
+
+def _close_stream(stream: Any) -> None:
+    """Best-effort close of a provider stream.
+
+    litellm's stream wrapper delegates to the provider stream it carries and
+    does not expose ``close`` itself, so the wrapped stream is closed too. A
+    close failure never changes the outcome of the turn.
+    """
+    closer = getattr(stream, "close", None)
+    if not callable(closer):
+        closer = getattr(getattr(stream, "completion_stream", None), "close", None)
+    if callable(closer):
+        try:
+            closer()
+        except Exception:
+            _log.debug("closing the model stream failed", exc_info=True)
+
+
 class LiteLLMModelClient:
     """A `ModelClient` that dispatches to providers through LiteLLM."""
 
@@ -182,7 +310,7 @@ class LiteLLMModelClient:
         }
         _seed_kwargs: dict[str, Any] = {"seed": self.seed} if self.seed is not None else {}
 
-        def _call(with_response_format: bool, *, timeout_seconds: int) -> Any:
+        def _call(with_response_format: bool, *, timeout_seconds: int) -> tuple[Any, bool]:
             # max_retries=0: the openai-client's implicit in-SDK retry is pinned
             # OFF — its Retry-After honoring can wait up to 60s per retry
             # (minutes-scale wall-clock bleed, cruft-purge proposal §1). The
@@ -193,11 +321,13 @@ class LiteLLMModelClient:
                 "temperature": self.temperature,
                 "timeout": timeout_seconds,
                 "max_retries": 0,
+                "stream": True,
+                "stream_options": {"include_usage": True},
                 **_seed_kwargs,
             }
             if with_response_format:
                 params["response_format"] = _response_format
-            return retry_completion(
+            stream = retry_completion(
                 lambda: litellm.completion(**params),
                 attempts=self.retry_attempts,
                 base_seconds=self.retry_base_seconds,
@@ -205,8 +335,10 @@ class LiteLLMModelClient:
                 jitter_fraction=self.retry_jitter_fraction,
                 max_seconds=self.retry_max_seconds,
             )
+            chunks = _collect_stream(stream)
+            return aggregate_stream_chunks(chunks, messages=messages)
 
-        def _call_with_timeout_retry(with_response_format: bool) -> Any:
+        def _call_with_timeout_retry(with_response_format: bool) -> tuple[Any, bool]:
             """One attempt at the resolved deadline, one retry at twice it.
 
             ``litellm.Timeout`` is deliberately outside ``TRANSIENT_EXCEPTIONS``,
@@ -226,7 +358,7 @@ class LiteLLMModelClient:
                 return _call(with_response_format, timeout_seconds=doubled)
 
         try:
-            completion = _call_with_timeout_retry(with_response_format=True)
+            completion, usage_estimated = _call_with_timeout_retry(with_response_format=True)
         except Timeout:
             # The timeout policy owns this failure. Falling back to the
             # unstructured shape here would multiply attempts and hand the loop
@@ -234,7 +366,7 @@ class LiteLLMModelClient:
             raise
         except Exception:
             # Provider doesn't support response_format — fall back to unstructured.
-            completion = _call_with_timeout_retry(with_response_format=False)
+            completion, usage_estimated = _call_with_timeout_retry(with_response_format=False)
 
         content = _content(completion)
         _log.debug("raw response [%s/%s]: %s", provider, model, content[:600])
@@ -257,6 +389,7 @@ class LiteLLMModelClient:
             estimated_cost=estimated_cost,
             scrubber_hits=request.scrubber_hits,
             redaction_status=redaction_status,
+            usage_estimated=usage_estimated,
         )
         attach_prompt_ref(
             invocation, request, artifact_store=self._artifact_store, backend=self._backend
@@ -271,6 +404,7 @@ class LiteLLMModelClient:
             token_input=token_input,
             token_output=token_output,
             cached_tokens=cached,
+            usage_estimated=usage_estimated,
             estimated_cost=estimated_cost,
             finish_reason=_finish_reason(completion),
             redaction_status=redaction_status,
