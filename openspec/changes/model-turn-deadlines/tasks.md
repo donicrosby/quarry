@@ -38,13 +38,18 @@ that carries its work.
 
 ## 3. Build: the deadline default and the timeout retry policy
 
-- [ ] 3.1 Write the failing tests: a role with no override resolves 600 s; every
+- [x] 3.1 Write the failing tests: a role with no override resolves 600 s; every
   deadline default site derives from the shared constant (no independent old-default
   literal remains); a timeout then success at the doubled cap returns in one
   iteration with no burn; two timeouts burn the iteration with corrective feedback
   and exactly two attempts (the fake counted); a persistent 429 keeps the pre-change
   attempt count; the unstructured fallback does not fire on a timeout. Proof: the
-  tests fail on the pre-change tree for the stated reasons.
+  tests fail on the pre-change tree for the stated reasons — the red run reported
+  the missing constants, the 120 s defaults, and the timeout retried at the same
+  deadline on the unstructured fallback, in
+  `tests/unit/test_turn_deadline_defaults.py`,
+  `tests/unit/test_litellm_client.py`, `tests/unit/test_agent_loop.py`, and
+  `tests/unit/test_panel_config.py`.
 - [ ] 3.2 Implement the shared constants in `quarry/schemas.py`, derive all sixteen
   default sites and the new idle field's resolution path, and add the client's
   timeout policy (one retry at double the deadline, no fallback on timeout, the

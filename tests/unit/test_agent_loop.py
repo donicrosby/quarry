@@ -5,12 +5,17 @@ Written RED first — these fail until quarry_models/loop.py is created.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
+import litellm
 from pydantic import BaseModel
 
 from quarry.schemas import AgentStep
+from quarry_models.litellm_client import LiteLLMModelClient
 from quarry_models.loop import ToolCallRequest, run_agent_loop
 from quarry_models.mock_client import MockModelClient
 from quarry_models.types import BudgetSpec, ModelRequest, ModelResponse
@@ -25,6 +30,10 @@ from quarry_tools.runner import ToolRunner
 class _DummyAnswer(BaseModel):
     result: str = "ok"
     tool_calls: list[Any] = []  # empty means "final answer"
+
+
+def _timeout_error() -> Exception:
+    return litellm.exceptions.Timeout("turn deadline exceeded", model="m", llm_provider="p")
 
 
 def _make_runner(tmp_path: Path) -> ToolRunner:
@@ -593,8 +602,8 @@ def test_turn_timeout_seconds_reaches_model_request(tmp_path: Path) -> None:
     assert received_timeouts == [45]
 
 
-def test_turn_timeout_seconds_default_is_120(tmp_path: Path) -> None:
-    """When turn_timeout_seconds is omitted the default of 120 s is used."""
+def test_turn_timeout_seconds_default_is_600(tmp_path: Path) -> None:
+    """When turn_timeout_seconds is omitted the shared 600 s default is used."""
     received_timeouts: list[int] = []
 
     class _TimeoutDefaultClient:
@@ -617,4 +626,136 @@ def test_turn_timeout_seconds_default_is_120(tmp_path: Path) -> None:
         response_model=_DummyAnswer,
         max_iterations=5,
     )
-    assert received_timeouts == [120]
+    assert received_timeouts == [600]
+
+
+def test_stream_idle_timeout_seconds_reaches_model_request(tmp_path: Path) -> None:
+    """The idle deadline rides the same path as the turn deadline."""
+    received: list[int] = []
+
+    class _IdleSpyClient:
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            received.append(request.stream_idle_timeout_seconds)
+            return type(
+                "Resp",
+                (),
+                {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+            )()
+
+    run_agent_loop(
+        client=_IdleSpyClient(),  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=5,
+        stream_idle_timeout_seconds=30,
+    )
+    assert received == [30]
+
+
+def test_stream_idle_timeout_seconds_defaults_to_120(tmp_path: Path) -> None:
+    """With no override the idle deadline resolves to the shared 120 s default."""
+    received: list[int] = []
+
+    class _IdleDefaultClient:
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            received.append(request.stream_idle_timeout_seconds)
+            return type(
+                "Resp",
+                (),
+                {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+            )()
+
+    run_agent_loop(
+        client=_IdleDefaultClient(),  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=5,
+    )
+    assert received == [120]
+
+
+def _scripted_litellm(script: list[Any]) -> tuple[Any, list[dict[str, Any]]]:
+    """Return a counted ``litellm.completion`` stand-in and its recorded calls."""
+    calls: list[dict[str, Any]] = []
+    pending = list(script)
+
+    def _completion(**kwargs: Any) -> Any:
+        calls.append(dict(kwargs))
+        item = pending.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    return _completion, calls
+
+
+def _completion_payload(payload: dict[str, Any]) -> Any:
+    message = SimpleNamespace(content=json.dumps(payload))
+    choice = SimpleNamespace(message=message, finish_reason="stop")
+    return SimpleNamespace(choices=[choice], usage={"prompt_tokens": 3, "completion_tokens": 2})
+
+
+def test_timeout_then_success_returns_in_one_iteration(tmp_path: Path) -> None:
+    """A timeout then a success on the doubled cap costs no iteration."""
+    fake, calls = _scripted_litellm(
+        [_timeout_error(), _completion_payload({"result": "done", "tool_calls": []})]
+    )
+    with patch("litellm.completion", fake):
+        result = run_agent_loop(
+            client=LiteLLMModelClient(),
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            budget_spec=BudgetSpec(max_cost_usd=10.0),
+            response_model=_DummyAnswer,
+            max_iterations=3,
+            turn_timeout_seconds=600,
+        )
+
+    assert result.stop_reason == "final_answer"
+    assert result.iterations_used == 1
+    assert [call["timeout"] for call in calls] == [600, 1200]
+
+
+def test_two_timeouts_burn_one_iteration_with_corrective_feedback(tmp_path: Path) -> None:
+    """Both attempts time out: exactly two attempts, the turn burns, the next carries feedback."""
+    fake, calls = _scripted_litellm(
+        [
+            _timeout_error(),
+            _timeout_error(),
+            _completion_payload({"result": "done", "tool_calls": []}),
+        ]
+    )
+    with patch("litellm.completion", fake):
+        result = run_agent_loop(
+            client=LiteLLMModelClient(),
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            budget_spec=BudgetSpec(max_cost_usd=10.0),
+            response_model=_DummyAnswer,
+            max_iterations=3,
+            turn_timeout_seconds=600,
+        )
+
+    assert result.stop_reason == "final_answer"
+    # One burned iteration, then the answer: two timeout attempts, one success.
+    assert result.iterations_used == 2
+    assert len(calls) == 3
+    assert [call["timeout"] for call in calls] == [600, 1200, 600]
+    feedback = calls[2]["messages"][-1]["content"]
+    assert "provider or network error" in feedback

@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import litellm
+import pytest
 from pydantic import BaseModel
 
 from quarry_models.client import normalize_usage
@@ -289,3 +291,80 @@ def test_complete_structured_tolerates_literal_newlines_in_strings() -> None:
 
     assert response.parsed.title == "Secret"
     assert "hardcoded key here" in response.parsed.hypothesis
+
+
+# ---------------------------------------------------------------------------
+# Timeout policy: one retry at double the resolved deadline, no fallback
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedCompletion:
+    """A counted ``litellm.completion`` stand-in driven by a script.
+
+    Each script item is either an exception instance (raised on that call) or a
+    pre-built completion returned as-is.
+    """
+
+    def __init__(self, script: list[Any]) -> None:
+        self._script = list(script)
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, **kwargs: Any) -> Any:
+        self.calls.append(dict(kwargs))
+        item = self._script.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+def _timeout_error() -> Exception:
+    return litellm.exceptions.Timeout("turn deadline exceeded", model="m", llm_provider="p")
+
+
+def _rate_limit_error() -> Exception:
+    return litellm.exceptions.RateLimitError("rate limited", llm_provider="p", model="m")
+
+
+def _deadline_request(seconds: int) -> ModelRequest:
+    return _request().model_copy(update={"timeout_seconds": seconds})
+
+
+def test_timeout_retries_once_at_double_the_deadline() -> None:
+    """A timed-out attempt is retried once on the same shape at twice the deadline."""
+    content = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
+    fake = _ScriptedCompletion(
+        [_timeout_error(), _fake_completion(content, {"prompt_tokens": 5, "completion_tokens": 2})]
+    )
+    with patch("litellm.completion", fake):
+        response = LiteLLMModelClient().complete_structured(_deadline_request(600), HuntOutput)
+
+    assert response.parsed.title == "Secret"
+    assert [call["timeout"] for call in fake.calls] == [600, 1200]
+    # The retry stays on the structured shape — the fallback does not fire.
+    assert all("response_format" in call for call in fake.calls)
+
+
+def test_two_timeouts_make_exactly_two_attempts() -> None:
+    """A surviving timeout propagates after exactly two attempts, both structured."""
+    fake = _ScriptedCompletion([_timeout_error(), _timeout_error()])
+    with patch("litellm.completion", fake), pytest.raises(litellm.exceptions.Timeout):
+        LiteLLMModelClient().complete_structured(_deadline_request(600), HuntOutput)
+
+    assert len(fake.calls) == 2
+    assert [call["timeout"] for call in fake.calls] == [600, 1200]
+    # The unstructured fallback is not attempted on a timeout.
+    assert all("response_format" in call for call in fake.calls)
+
+
+def test_persistent_rate_limit_keeps_the_pre_change_attempt_count() -> None:
+    """A persistent 429 still costs three attempts per shape, two shapes."""
+    fake = _ScriptedCompletion([_rate_limit_error() for _ in range(6)])
+    with patch("litellm.completion", fake), pytest.raises(litellm.exceptions.RateLimitError):
+        LiteLLMModelClient(retry_base_seconds=0.0).complete_structured(
+            _deadline_request(600), HuntOutput
+        )
+
+    assert len(fake.calls) == 6
+    assert [call["timeout"] for call in fake.calls] == [600] * 6
+    shapes = ["response_format" in call for call in fake.calls]
+    assert shapes == [True, True, True, False, False, False]

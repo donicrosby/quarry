@@ -16,7 +16,11 @@ from quarry.panel_config import (
     resolve_focus,
     resolve_panel,
 )
-from quarry.schemas import VulnerabilityClass
+from quarry.schemas import (
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
+    VulnerabilityClass,
+)
 
 # ---------------------------------------------------------------------------
 # load_quarry_config — defaults when no file
@@ -293,9 +297,10 @@ def test_budget_config_cost_cap_parses_from_toml(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_role_config_turn_timeout_defaults_to_120() -> None:
+def test_role_config_turn_timeout_defaults_to_600() -> None:
     cfg = RoleConfig()
-    assert cfg.turn_timeout_seconds == 120
+    assert cfg.turn_timeout_seconds == DEFAULT_TURN_TIMEOUT_SECONDS
+    assert cfg.turn_timeout_seconds == 600
 
 
 def test_role_config_turn_timeout_can_be_set() -> None:
@@ -315,11 +320,29 @@ def test_role_config_turn_timeout_parses_from_toml(tmp_path: Path) -> None:
     assert resolved["hunt"].turn_timeout_seconds == 300
 
 
-def test_role_config_turn_timeout_default_panel_is_120() -> None:
+def test_role_config_turn_timeout_default_panel_is_600() -> None:
     cfg = load_quarry_config()
     resolved = resolve_panel(cfg, None)
     for role_cfg in resolved.values():
-        assert role_cfg.turn_timeout_seconds == 120
+        assert role_cfg.turn_timeout_seconds == DEFAULT_TURN_TIMEOUT_SECONDS
+
+
+def test_role_config_stream_idle_timeout_defaults_to_120() -> None:
+    cfg = RoleConfig()
+    assert cfg.stream_idle_timeout_seconds == DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+    assert cfg.stream_idle_timeout_seconds == 120
+
+
+def test_role_config_stream_idle_timeout_parses_from_toml(tmp_path: Path) -> None:
+    toml_path = tmp_path / "quarry.toml"
+    toml_path.write_text(
+        '[panels.slow.roles.hunt]\nprovider = "litellm"\nmodel = "gpt-4o"\n'
+        "stream_idle_timeout_seconds = 90\n",
+        encoding="utf-8",
+    )
+    cfg = load_quarry_config(path=toml_path)
+    resolved = resolve_panel(cfg, "slow")
+    assert resolved["hunt"].stream_idle_timeout_seconds == 90
 
 
 def test_scan_defaults_prove_max_concurrent_default(tmp_path: Path) -> None:
