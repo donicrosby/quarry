@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from pydantic import BaseModel, Field
 
 from quarry.schemas import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
     RedactionStatus,
 )
@@ -143,6 +144,9 @@ class ModelRequest(BaseModel):
     # Longest silence tolerated between chunks of one streamed turn; the loop
     # overrides it from the role's resolved setting on every request.
     stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+    # Explicit output budget (tokens) the provider is allowed to generate; the
+    # loop overrides it from the role's resolved setting on every request.
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     response_schema_name: str | None = None
     prompt_version: str = "v1"
     prompt_hash: str = ""

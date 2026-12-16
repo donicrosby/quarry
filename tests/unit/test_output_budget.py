@@ -70,9 +70,7 @@ def test_panel_entry_derives_the_shared_default() -> None:
 def test_model_request_carries_the_shared_default() -> None:
     request = ModelRequest(task_name="t", scan_id="s", role="hunt")
     assert request.max_output_tokens == DEFAULT_MAX_OUTPUT_TOKENS
-    overridden = ModelRequest(
-        task_name="t", scan_id="s", role="hunt", max_output_tokens=2048
-    )
+    overridden = ModelRequest(task_name="t", scan_id="s", role="hunt", max_output_tokens=2048)
     assert overridden.max_output_tokens == 2048
 
 

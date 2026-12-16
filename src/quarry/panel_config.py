@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field, field_validator
 
 from quarry.schemas import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
     DEFAULT_TURN_TIMEOUT_SECONDS,
     AuthProfile,
@@ -73,6 +74,8 @@ class ModelTier(BaseModel):
     rpm: int = 30
     turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS
     stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+    # Explicit output budget (tokens) requests dispatched for this tier carry.
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     # Prompt regime name (e.g. "refute" for a debater) — lets a tier run a distinct
     # prompt from the model that produced the candidate (ADR-021 independence, D2).
     prompt_regime: str = ""
@@ -102,6 +105,9 @@ class RoleConfig(BaseModel):
     turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS
     # Longest silence tolerated between chunks of one streamed turn.
     stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+    # Explicit output budget (tokens) every request dispatched for this role
+    # carries; an override replaces the shared default without changing the shape.
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     # Per-role caps (also settable per tier). Unset = bounded only by global caps.
     tool_call_cap: int | None = None
     thinking_budget_tokens: int | None = None
@@ -133,6 +139,7 @@ def resolve_tier(role: RoleConfig, kind: TierKind) -> ModelTier | None:
             rpm=role.rpm,
             turn_timeout_seconds=role.turn_timeout_seconds,
             stream_idle_timeout_seconds=role.stream_idle_timeout_seconds,
+            max_output_tokens=role.max_output_tokens,
             tool_call_cap=role.tool_call_cap,
             thinking_budget_tokens=role.thinking_budget_tokens,
         )

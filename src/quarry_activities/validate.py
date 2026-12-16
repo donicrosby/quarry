@@ -29,6 +29,7 @@ from quarry.panel_config import (
     resolve_tier,
 )
 from quarry.schemas import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
     DEFAULT_TURN_TIMEOUT_SECONDS,
     AgentTask,
@@ -352,6 +353,7 @@ def _run_debater(
     event_sink: Any | None,
     turn_timeout_seconds: int,
     stream_idle_timeout_seconds: int,
+    max_output_tokens: int,
     limiter: Any | None,
     checklist_enabled: bool = False,
     artifact_root: str | None = None,
@@ -409,6 +411,7 @@ def _run_debater(
         scan_id=finding.scan_id,
         turn_timeout_seconds=turn_timeout_seconds,
         stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+        max_output_tokens=max_output_tokens,
         limiter=limiter,
         # The debater is a distinct agent instance from the reasoner but shares
         # the same role/finding, so its log file carries a "-debater" suffix to
@@ -484,6 +487,7 @@ def validate_impl(
     event_sink: Any | None = None,
     turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS,
     stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     limiter: Any | None = None,
     artifact_root: str | None = None,
     debater_client: Any | None = None,
@@ -568,6 +572,7 @@ def validate_impl(
         scan_id=finding.scan_id,
         turn_timeout_seconds=turn_timeout_seconds,
         stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+        max_output_tokens=max_output_tokens,
         limiter=limiter,
         agent_instance_id=compute_agent_instance_id("validate", finding.id),
         agent_log_store=LocalArtifactStore(artifact_root) if artifact_root else None,
@@ -656,6 +661,7 @@ def validate_impl(
                 event_sink=event_sink,
                 turn_timeout_seconds=turn_timeout_seconds,
                 stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+                max_output_tokens=max_output_tokens,
                 limiter=debater_limiter,
                 checklist_enabled=checklist_enabled,
                 artifact_root=artifact_root,
@@ -891,6 +897,7 @@ def _validate_activity_impl(
         event_sink=make_event_sink(db_path, finding.scan_id),
         turn_timeout_seconds=role_cfg.turn_timeout_seconds,
         stream_idle_timeout_seconds=role_cfg.stream_idle_timeout_seconds,
+        max_output_tokens=role_cfg.max_output_tokens,
         limiter=limiter,
         artifact_root=artifact_root,
         debater_client=debater_client,

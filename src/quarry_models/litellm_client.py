@@ -329,6 +329,7 @@ class LiteLLMModelClient:
                 "temperature": self.temperature,
                 "timeout": timeout_seconds,
                 "max_retries": 0,
+                "max_tokens": request.max_output_tokens,
                 "stream": True,
                 "stream_options": {"include_usage": True},
                 **_seed_kwargs,
@@ -443,6 +444,7 @@ class LiteLLMModelClient:
             redaction_status=_redaction_status(request),
             usage_estimated=usage_estimated,
             finish_reason=finish_reason,
+            max_output_tokens=request.max_output_tokens,
         )
         attach_prompt_ref(
             invocation, request, artifact_store=self._artifact_store, backend=self._backend
@@ -555,6 +557,7 @@ def _build_provider_error_invocation(
         usage_estimated=usage_estimated,
         outcome="provider_error",
         finish_reason=None,
+        max_output_tokens=request.max_output_tokens,
     )
     return invocation
 

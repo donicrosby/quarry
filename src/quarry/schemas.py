@@ -19,6 +19,11 @@ DEFAULT_TURN_TIMEOUT_SECONDS = 600
 # Longest silence tolerated between chunks of one streamed turn, before the
 # stream is treated as stalled. Also the single source of truth for its sites.
 DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS = 120
+# Explicit output budget (tokens) every model request carries. One shared default
+# with headroom above a reasoning model's healthy reasoning: a completion that
+# runs past it comes back truncated-and-marked instead of silently empty, and no
+# request falls back to the provider deployment's unbounded default.
+DEFAULT_MAX_OUTPUT_TOKENS = 8192
 
 
 def utc_now() -> datetime:
@@ -705,6 +710,9 @@ class ModelPanelEntry(BaseModel):
     rate_limit_rpm: int = 30
     turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS
     stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+    # Explicit output budget the scan's requests carry, frozen with the panel so
+    # replay/rerun dispatches the same bound.
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     # Serialised ModelTier dicts (MDASH ensemble). Stored as plain dicts to keep
     # schemas.py free of a panel_config import (panel_config already imports this
     # module, so the reverse would be circular). Reconstructed into ModelTier by

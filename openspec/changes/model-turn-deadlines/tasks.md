@@ -168,12 +168,18 @@ that carries its work.
   `tests/unit/test_hunt_activity.py`; and
   `test_panel_json_for_role_preserves_output_budget` in
   `tests/integration/test_panel_plumbing.py`.
-- [ ] 6.2 Implement `DEFAULT_MAX_OUTPUT_TOKENS` in `quarry/schemas.py`, derive the
+- [x] 6.2 Implement `DEFAULT_MAX_OUTPUT_TOKENS` in `quarry/schemas.py`, derive the
   `max_output_tokens` setting at every default site in the turn deadline's
   resolution shape (`ModelTier` / `RoleConfig` / `ModelPanelEntry`, the activity
   inputs and pass-through, `run_agent_loop`, `ModelRequest`), set litellm's
   `max_tokens` from it on both shapes, and record the budget on the invocation
-  record. Proof: 6.1's tests pass.
+  record. Proof: 6.1's tests pass — the six budget-resolution cases and the
+  three role-config cases green, the two loop spies on the resolved value, the
+  six client cases (wire, override, fallback shape, parsed-within,
+  truncated-above, provider-error record), the hunt wrapper's pass-through and
+  the panel snapshot round-trip all green; the touched files plus the direct
+  importers ran 148 passed, the snapshot round-trip file 13 passed, and the
+  replay resolver/runner files 32 passed on the implementation tip.
 - [ ] 6.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the

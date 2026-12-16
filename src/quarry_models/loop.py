@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel, ValidationError, model_validator
 
 from quarry.schemas import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
     DEFAULT_TURN_TIMEOUT_SECONDS,
     ActionReasoning,
@@ -455,6 +456,9 @@ def run_agent_loop(
     # Longest silence tolerated between chunks of one streamed turn; rides the
     # same resolution path as the turn deadline.
     stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    # Explicit output budget (tokens) every request carries, resolving to the
+    # shared default when the caller names no override.
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     # Per-tier cap on the total number of tool calls this loop may issue (MDASH
     # per-role caps, task 1.3).  ``None`` = bounded only by ``max_iterations``.
     tool_call_cap: int | None = None,
@@ -663,6 +667,7 @@ def run_agent_loop(
                 req_kwargs["provider_policy"] = provider_policy
             req_kwargs["timeout_seconds"] = turn_timeout_seconds
             req_kwargs["stream_idle_timeout_seconds"] = stream_idle_timeout_seconds
+            req_kwargs["max_output_tokens"] = max_output_tokens
             request = ModelRequest(**req_kwargs)  # type: ignore[arg-type]
             _log.info("[%s turn=%d] → model", agent_kind, iteration)
             before_invocations = _invocation_snapshot(client)
