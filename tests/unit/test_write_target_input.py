@@ -1,8 +1,8 @@
 """Tests: write_target_input — bytes in, quarantined artifact out, nothing run.
 
 Pins the crash-input-proof write tool: prove-only (a refusal is recorded by the
-loop), text, base64 and hex content, the size cap, the quarantine properties, the
-tool result shape, and that the tool spawns nothing and writes nothing into the
+loop), text, base64, hex and parts content, the size cap, the quarantine properties,
+the tool result shape, and that the tool spawns nothing and writes nothing into the
 scanned repository.
 """
 
@@ -17,14 +17,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from quarry.config import QuarrySettings
 from quarry_artifacts.local import LocalArtifactStore
 from quarry_models.loop import ToolCallRequest, run_agent_loop
 from quarry_models.types import BudgetSpec
 from quarry_tools.errors import UnauthorizedToolError
 from quarry_tools.runner import ToolRunner
-from quarry_tools.target_input_tool import WriteTargetInputTool
+from quarry_tools.target_input_tool import TargetInputRepeatPart, WriteTargetInputTool
 
 _PAYLOAD = b"\x00\x01binary\xffpayload"
 
@@ -159,7 +160,7 @@ def test_uniform_base64_runs_follow_padding_rules_without_repair(
     content = character * length
 
     if should_refuse:
-        with pytest.raises(ValueError, match="likely lost.*use encoding 'hex'"):
+        with pytest.raises(ValueError, match="likely lost.*declare the run in.*use encoding 'hex'"):
             _runner(tool, repo).run(tool.name, {"encoding": "base64", "content": content})
         assert tool.written == []
         return
@@ -192,7 +193,7 @@ def test_raw_binary_as_base64_is_refused_with_an_actionable_fix(tmp_path: Path) 
     repo = tmp_path / "repo"
     repo.mkdir()
 
-    with pytest.raises(ValueError, match="raw bytes.*encoding 'text' or 'hex'"):
+    with pytest.raises(ValueError, match="raw bytes.*encoding 'text', 'hex' or 'parts'"):
         _runner(tool, repo).run(tool.name, {"encoding": "base64", "content": "\x00A\xff"})
 
     assert tool.written == []
@@ -303,3 +304,222 @@ def test_the_tool_spawns_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(subprocess, "run", _no_spawn)
     _runner(tool, repo).run(tool.name, {"encoding": "text", "content": "AAAA"})
+
+
+def _assert_nothing_stored(tool: WriteTargetInputTool, root: str) -> None:
+    assert tool.written == []
+    root_path = Path(root)
+    assert not root_path.exists() or not any(path.is_file() for path in root_path.rglob("*"))
+
+
+def test_parts_expand_hex_repeat_and_text_tail_to_exact_bytes_with_sha256(
+    tmp_path: Path,
+) -> None:
+    tool, root = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    expected = b"\x7fELF\x02\x01\x01" + (b"\x00" * 16) + b"PAYLOAD"
+
+    record = _runner(tool, repo).run(
+        tool.name,
+        {
+            "encoding": "parts",
+            "content_parts": [
+                {"kind": "hex", "data": "7f 45 4c 46 02 01 01"},
+                {"kind": "repeat", "byte": 0, "count": 16},
+                {"kind": "text", "text": "PAYLOAD"},
+            ],
+        },
+    )
+    result = json.loads(record.output)
+
+    assert result["size_bytes"] == len(expected)
+    assert result["sha256"] == hashlib.sha256(expected).hexdigest()
+    ref = tool.written[0]
+    assert LocalArtifactStore(root).get_bytes(ref) == expected
+    assert ref.sha256 == result["sha256"]
+    assert ref.metadata.get("quarantined") is True
+    assert list(repo.iterdir()) == []
+
+
+def test_parts_uniform_run_is_stored_exactly_from_a_declared_count(tmp_path: Path) -> None:
+    tool, root = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    expected = b"A" * 4096
+
+    record = _runner(tool, repo).run(
+        tool.name,
+        {
+            "encoding": "parts",
+            "content_parts": [{"kind": "repeat", "byte": 65, "count": 4096}],
+        },
+    )
+    result = json.loads(record.output)
+
+    assert result["size_bytes"] == 4096
+    assert LocalArtifactStore(root).get_bytes(tool.written[0]) == expected
+    assert result["sha256"] == hashlib.sha256(expected).hexdigest()
+
+
+def test_parts_input_schema_declares_the_closed_three_kind_vocabulary() -> None:
+    schema = WriteTargetInputTool.input_schema
+    assert "parts" in schema["properties"]["encoding"]["enum"]
+    assert schema["required"] == ["encoding"]
+    parts_schema = schema["properties"]["content_parts"]
+    variants = parts_schema["items"]["oneOf"]
+    by_kind = {variant["properties"]["kind"]["const"]: variant for variant in variants}
+    assert set(by_kind) == {"hex", "repeat", "text"}
+    assert all(variant["additionalProperties"] is False for variant in variants)
+    repeat_props = by_kind["repeat"]["properties"]
+    assert repeat_props["byte"]["minimum"] == 0
+    assert repeat_props["byte"]["maximum"] == 255
+    assert repeat_props["count"]["minimum"] == 1
+
+
+def test_an_unknown_part_kind_is_refused_before_storage(tmp_path: Path) -> None:
+    tool, root = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    with pytest.raises(ValueError, match=r"parts\[0\].*unknown kind.*'bogus'.*nothing was stored"):
+        _runner(tool, repo).run(
+            tool.name,
+            {
+                "encoding": "parts",
+                "content_parts": [{"kind": "bogus", "data": "00"}],
+            },
+        )
+    _assert_nothing_stored(tool, root)
+
+
+def test_a_repeat_count_of_zero_is_refused_naming_the_count(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="count"):
+        TargetInputRepeatPart.model_validate({"kind": "repeat", "byte": 65, "count": 0})
+
+    tool, root = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pytest.raises(ValueError, match=r"parts\[0\].*count.*>= 1.*0.*nothing was stored"):
+        _runner(tool, repo).run(
+            tool.name,
+            {
+                "encoding": "parts",
+                "content_parts": [{"kind": "repeat", "byte": 65, "count": 0}],
+            },
+        )
+    _assert_nothing_stored(tool, root)
+
+
+def test_a_repeat_byte_outside_0_to_255_is_refused(tmp_path: Path) -> None:
+    tool, root = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for bad_byte in (-1, 256):
+        with pytest.raises(ValueError, match=r"parts\[0\].*byte.*0\.\.255.*nothing was stored"):
+            _runner(tool, repo).run(
+                tool.name,
+                {
+                    "encoding": "parts",
+                    "content_parts": [{"kind": "repeat", "byte": bad_byte, "count": 4}],
+                },
+            )
+    _assert_nothing_stored(tool, root)
+
+
+def test_an_empty_parts_list_is_refused(tmp_path: Path) -> None:
+    tool, root = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    empty_cases: list[dict[str, Any]] = [
+        {"encoding": "parts", "content_parts": []},
+        {"encoding": "parts"},
+    ]
+    for inputs in empty_cases:
+        with pytest.raises(ValueError, match=r"parts.*empty.*nothing was stored"):
+            _runner(tool, repo).run(tool.name, inputs)
+    _assert_nothing_stored(tool, root)
+
+
+def test_an_odd_hex_fragment_is_refused_naming_the_part(tmp_path: Path) -> None:
+    tool, root = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pytest.raises(
+        ValueError, match=r"parts\[1\].*3 digits, an odd number.*nothing was stored"
+    ):
+        _runner(tool, repo).run(
+            tool.name,
+            {
+                "encoding": "parts",
+                "content_parts": [
+                    {"kind": "text", "text": "OK"},
+                    {"kind": "hex", "data": "abc"},
+                ],
+            },
+        )
+    _assert_nothing_stored(tool, root)
+
+
+def test_a_non_hex_character_in_a_fragment_is_refused_naming_the_part(
+    tmp_path: Path,
+) -> None:
+    tool, root = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pytest.raises(ValueError, match=r"parts\[0\].*non-hex character 'z'.*nothing was stored"):
+        _runner(tool, repo).run(
+            tool.name,
+            {
+                "encoding": "parts",
+                "content_parts": [{"kind": "hex", "data": "00zz"}],
+            },
+        )
+    _assert_nothing_stored(tool, root)
+
+
+def test_an_over_cap_parts_expansion_is_refused_without_allocating(tmp_path: Path) -> None:
+    tool, root = _tool(tmp_path, max_bytes=1024)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with pytest.raises(
+        ValueError,
+        match=r"10000006 bytes.*exceeds the 1024-byte.*nothing was stored",
+    ):
+        _runner(tool, repo).run(
+            tool.name,
+            {
+                "encoding": "parts",
+                "content_parts": [
+                    {"kind": "hex", "data": "4142"},
+                    {"kind": "repeat", "byte": 65, "count": 10_000_000},
+                    {"kind": "text", "text": "tail"},
+                ],
+            },
+        )
+    _assert_nothing_stored(tool, root)
+
+    cap = QuarrySettings().quarantine_max_target_input_bytes
+    default_tool, default_root = _tool(tmp_path / "default")
+    with pytest.raises(ValueError, match=rf"{1 << 32} bytes.*{cap}-byte"):
+        _runner(default_tool, repo).run(
+            default_tool.name,
+            {
+                "encoding": "parts",
+                "content_parts": [{"kind": "repeat", "byte": 65, "count": 1 << 32}],
+            },
+        )
+    _assert_nothing_stored(default_tool, default_root)
+
+
+def test_base64_run_slip_and_unknown_encoding_errors_point_at_parts(tmp_path: Path) -> None:
+    tool, _ = _tool(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    runner = _runner(tool, repo)
+
+    with pytest.raises(ValueError, match="likely lost.*declare the run in.*'parts'"):
+        runner.run(tool.name, {"encoding": "base64", "content": "A" * 101})
+
+    with pytest.raises(ValueError, match="encoding must be one of.*'parts'"):
+        runner.run(tool.name, {"encoding": "base32", "content": "AAAA"})

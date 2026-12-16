@@ -55,7 +55,7 @@ the commit that carries its work.
 
 ## 4. Build: the composition grammar
 
-- [ ] 4.1 Write the failing tests: a three-part declaration (hex fragment + repeat + text
+- [x] 4.1 Write the failing tests: a three-part declaration (hex fragment + repeat + text
   tail) expands to the exact bytes with sha256 recorded and the stored artifact byte-identical
   to the expansion; a uniform run is stored exactly from a declared count (the model never
   transcribes it); an unknown part kind is refused before anything is stored; a repeat of
@@ -64,7 +64,7 @@ the commit that carries its work.
   refused naming the part; a declaration whose expanded size exceeds the cap is refused naming
   the cap and the declared size, without allocating the payload. Proof: the tests fail on the
   pre-grammar tree for the stated reasons.
-- [ ] 4.2 Add `parts` to the encoding enum and implement the expansion in the write tool: the
+- [x] 4.2 Add `parts` to the encoding enum and implement the expansion in the write tool: the
   three-kind vocabulary (`hex`, `repeat`, `text`) validated by schema and runtime, the
   arithmetic pre-allocation size gate against `quarantine_max_target_input_bytes`,
   concatenation in declared order, and byte-identical storage with sha256. Ship
@@ -76,6 +76,8 @@ the commit that carries its work.
 - [ ] 4.3 Whole-suite proof on the group's tip: all of `tests/unit` and `tests/golden`
   (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts recorded;
   `pre-commit run --all-files` passes; the publication scan over the group's range is clean.
+  - Grammar-only commit runs ruff, pyright, prompt-lint and the touched test files; the
+    whole suites run once at the chain tip on the chain's proof card.
 
 ## 5. Build: the structural sanity checks
 
