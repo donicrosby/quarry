@@ -9,7 +9,7 @@ description = "Local-first agentic vulnerability research harness."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-  "botocore>=1.43.26",
+  "botocore>=1.44.21",
   "protobuf>=5.0.0",
   "fastapi>=0.115.13",
   "httpx>=0.28.1",
