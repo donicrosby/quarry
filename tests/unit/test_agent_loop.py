@@ -688,6 +688,61 @@ def test_stream_idle_timeout_seconds_defaults_to_120(tmp_path: Path) -> None:
     assert received == [120]
 
 
+def test_max_output_tokens_reaches_model_request(tmp_path: Path) -> None:
+    """The budget rides the same resolution path as the turn deadline."""
+    received: list[int] = []
+
+    class _BudgetSpyClient:
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            received.append(request.max_output_tokens)
+            return type(
+                "Resp",
+                (),
+                {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+            )()
+
+    run_agent_loop(
+        client=_BudgetSpyClient(),  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=5,
+        max_output_tokens=2048,
+    )
+    assert received == [2048]
+
+
+def test_max_output_tokens_defaults_to_8192(tmp_path: Path) -> None:
+    """With no override the budget resolves to the shared 8192-token default."""
+    received: list[int] = []
+
+    class _BudgetDefaultClient:
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            received.append(request.max_output_tokens)
+            return type(
+                "Resp",
+                (),
+                {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+            )()
+
+    run_agent_loop(
+        client=_BudgetDefaultClient(),  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=5,
+    )
+    assert received == [8192]
+
+
 def _scripted_litellm(script: list[Any]) -> tuple[Any, list[dict[str, Any]]]:
     """Return a counted ``litellm.completion`` stand-in and its recorded calls."""
     calls: list[dict[str, Any]] = []

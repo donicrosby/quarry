@@ -137,14 +137,37 @@ that carries its work.
 
 ## 6. Build: the explicit output budget
 
-- [ ] 6.1 Write the failing tests: a request without an override carries
+- [x] 6.1 Write the failing tests: a request without an override carries
   `max_tokens` equal to the shared default (8192) and the invocation record carries
   the same budget (a fake `litellm.completion` capturing the params); a per-role
   override replaces the default in the turn deadline's resolution shape; a
   reasoning-heavy turn within the budget returns complete-and-parsed and one above
   it returns truncated-and-marked (`finish_reason=length`, empty or partial
   content) — never unrecorded; the budget rides the unstructured fallback shape
-  too. Proof: the tests fail on the pre-change tree for the stated reasons.
+  too. Proof: the red run on the pre-change tree failed for the stated reasons —
+  `DEFAULT_MAX_OUTPUT_TOKENS` absent at import (two files),
+  `run_agent_loop() got an unexpected keyword argument 'max_output_tokens'`, the
+  hunt wrapper handed the loop path no budget, and the panel snapshot round-trip
+  dropped it. The cases are `test_shared_default_leaves_reasoning_headroom`,
+  `test_panel_models_resolve_the_shared_default`,
+  `test_per_role_override_resolves_through_the_shape`,
+  `test_panel_entry_derives_the_shared_default`,
+  `test_model_request_carries_the_shared_default` and
+  `test_every_default_site_derives_from_the_shared_constant` in
+  `tests/unit/test_output_budget.py`; the three role-config cases in
+  `tests/unit/test_panel_config.py`; `test_max_output_tokens_reaches_model_request`
+  / `test_max_output_tokens_defaults_to_8192` in `tests/unit/test_agent_loop.py`;
+  `test_request_without_an_override_carries_the_default_output_budget`,
+  `test_per_role_output_budget_override_reaches_the_wire_and_the_record`,
+  `test_output_budget_rides_the_unstructured_fallback_shape`,
+  `test_reasoning_within_the_budget_returns_parsed`,
+  `test_reasoning_that_exhausts_the_budget_returns_truncated_and_marked` and
+  `test_a_provider_error_record_carries_the_output_budget` in
+  `tests/unit/test_litellm_client.py`;
+  `test_hunt_activity_passes_the_resolved_output_budget` in
+  `tests/unit/test_hunt_activity.py`; and
+  `test_panel_json_for_role_preserves_output_budget` in
+  `tests/integration/test_panel_plumbing.py`.
 - [ ] 6.2 Implement `DEFAULT_MAX_OUTPUT_TOKENS` in `quarry/schemas.py`, derive the
   `max_output_tokens` setting at every default site in the turn deadline's
   resolution shape (`ModelTier` / `RoleConfig` / `ModelPanelEntry`, the activity

@@ -10,6 +10,7 @@ import litellm
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from quarry.schemas import DEFAULT_MAX_OUTPUT_TOKENS
 from quarry_models.client import normalize_usage
 from quarry_models.litellm_client import LiteLLMModelClient
 from quarry_models.types import ModelMessage, ModelRequest
@@ -750,3 +751,103 @@ def test_a_mid_stream_error_propagates_without_a_shape_fallback() -> None:
 
     assert len(fake.calls) == 1
     assert broken.closed is True
+
+
+def _request_with_budget(budget: int) -> ModelRequest:
+    """The shared request carrying an explicit output budget."""
+    return _request().model_copy(update={"max_output_tokens": budget})
+
+
+def test_request_without_an_override_carries_the_default_output_budget() -> None:
+    """No override: the wire carries the shared 8192 budget and the record agrees."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    fake = _ScriptedCompletion([_fake_stream(content)])
+    with patch("litellm.completion", fake):
+        client = LiteLLMModelClient()
+        client.complete_structured(_request(), HuntOutput)
+
+    assert fake.calls[0]["max_tokens"] == DEFAULT_MAX_OUTPUT_TOKENS
+    assert client.invocations[0].max_output_tokens == DEFAULT_MAX_OUTPUT_TOKENS
+
+
+def test_per_role_output_budget_override_reaches_the_wire_and_the_record() -> None:
+    """An explicit budget replaces the default on the request and the record."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    fake = _ScriptedCompletion([_fake_stream(content)])
+    with patch("litellm.completion", fake):
+        client = LiteLLMModelClient()
+        client.complete_structured(_request_with_budget(2048), HuntOutput)
+
+    assert fake.calls[0]["max_tokens"] == 2048
+    assert client.invocations[0].max_output_tokens == 2048
+
+
+def test_output_budget_rides_the_unstructured_fallback_shape() -> None:
+    """The budget is a bound, not an option: it survives the fallback shape."""
+    content = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
+    auth = litellm.exceptions.AuthenticationError(
+        message="bad key", model=_DEFAULT_MODEL, llm_provider="anthropic"
+    )
+    fake = _ScriptedCompletion([auth, _fake_stream(content)])
+    with patch("litellm.completion", fake):
+        client = LiteLLMModelClient()
+        client.complete_structured(_request(), HuntOutput)
+
+    assert [call.get("max_tokens") for call in fake.calls] == [
+        DEFAULT_MAX_OUTPUT_TOKENS,
+        DEFAULT_MAX_OUTPUT_TOKENS,
+    ]
+    assert ["response_format" in call for call in fake.calls] == [True, False]
+    assert client.invocations[0].max_output_tokens == DEFAULT_MAX_OUTPUT_TOKENS
+
+
+def test_reasoning_within_the_budget_returns_parsed() -> None:
+    """A reasoning-heavy turn that finishes inside the budget parses and is recorded."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    usage = {"prompt_tokens": 900, "completion_tokens": 4260}
+    with patch("litellm.completion", return_value=_fake_stream(content, usage)):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.parsed.title == "x"
+    record = client.invocations[0]
+    assert record.outcome == "parsed"
+    assert record.token_output == 4260
+    assert record.max_output_tokens == DEFAULT_MAX_OUTPUT_TOKENS
+
+
+def test_reasoning_that_exhausts_the_budget_returns_truncated_and_marked() -> None:
+    """A completion cut at the budget is recorded truncated, never unrecorded."""
+    usage = {"prompt_tokens": 900, "completion_tokens": 8192}
+    for cut_content in ("", '{"title": "x", "hypoth'):
+        with patch(
+            "litellm.completion",
+            return_value=_fake_stream(cut_content, usage, finish_reason="length"),
+        ):
+            client = LiteLLMModelClient()
+            with pytest.raises(ValueError):
+                client.complete_structured(_request(), HuntOutput)
+
+        assert len(client.invocations) == 1
+        record = client.invocations[0]
+        assert record.outcome == "truncated"
+        assert record.finish_reason == "length"
+        assert record.token_output == 8192
+        assert record.max_output_tokens == DEFAULT_MAX_OUTPUT_TOKENS
+
+
+def test_a_provider_error_record_carries_the_output_budget() -> None:
+    """Both shape failures leave records carrying the budget the request named."""
+    auth = litellm.exceptions.AuthenticationError(
+        message="bad key", model=_DEFAULT_MODEL, llm_provider="anthropic"
+    )
+    fake = _ScriptedCompletion([auth, auth])
+    client = LiteLLMModelClient()
+    with patch("litellm.completion", fake), pytest.raises(litellm.exceptions.AuthenticationError):
+        client.complete_structured(_request_with_budget(2048), HuntOutput)
+
+    assert [record.outcome for record in client.invocations] == [
+        "provider_error",
+        "provider_error",
+    ]
+    assert [record.max_output_tokens for record in client.invocations] == [2048, 2048]

@@ -192,6 +192,27 @@ def test_panel_json_for_role_preserves_context_window() -> None:
     assert role_cfg.context_window_threshold == 0.5
 
 
+def test_panel_json_for_role_preserves_output_budget() -> None:
+    """The per-role output budget must survive the snapshot round-trip."""
+    from quarry.panel_config import RoleConfig
+
+    entry = ModelPanelEntry(
+        id=str(uuid4()),
+        scan_id="s-budget",
+        role="hunt",
+        provider="litellm",
+        model="chutes/moonshotai/Kimi-K2.6-TEE",
+        rate_limit_rpm=20,
+        max_output_tokens=2048,
+    )
+    scan = _make_scan([entry])
+    result = panel_json_for_role(scan, "hunt")
+    assert result is not None
+
+    role_cfg = RoleConfig.model_validate_json(result)
+    assert role_cfg.max_output_tokens == 2048
+
+
 def test_panel_json_for_role_invalid_provider_returns_none() -> None:
     bad_entry = ModelPanelEntry(
         id=str(uuid4()),
