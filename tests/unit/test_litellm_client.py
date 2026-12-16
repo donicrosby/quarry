@@ -30,6 +30,47 @@ def _request() -> ModelRequest:
     )
 
 
+_DEFAULT_MODEL = "anthropic/claude-opus-4-8"
+
+
+def _chunk(
+    delta: dict[str, Any],
+    *,
+    model: str = _DEFAULT_MODEL,
+    finish_reason: str | None = None,
+    usage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """One streamed chunk in the dict shape a provider emits."""
+    choices: list[dict[str, Any]] = (
+        [{"index": 0, "delta": delta, "finish_reason": finish_reason}] if usage is None else []
+    )
+    payload: dict[str, Any] = {
+        "id": "chunk-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": model,
+        "choices": choices,
+    }
+    if usage is not None:
+        payload["usage"] = usage
+    return payload
+
+
+def _fake_stream(
+    content: str,
+    usage: dict[str, Any] | None = None,
+    *,
+    model: str = _DEFAULT_MODEL,
+    finish_reason: str = "stop",
+) -> list[dict[str, Any]]:
+    """A chunk iterator the client aggregates into one response carrying *content*."""
+    chunks = [_chunk({"role": "assistant", "content": content}, model=model)]
+    chunks.append(_chunk({}, model=model, finish_reason=finish_reason))
+    if usage is not None:
+        chunks.append(_chunk({}, model=model, usage=usage))
+    return chunks
+
+
 def _fake_completion(
     content: str,
     usage: dict[str, Any],
@@ -65,7 +106,7 @@ def test_absent_reasoning_channel_leaves_field_absent() -> None:
 def test_completes_structured_and_parses() -> None:
     content = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
     usage = {"prompt_tokens": 100, "completion_tokens": 20}
-    with patch("litellm.completion", return_value=_fake_completion(content, usage)) as mock:
+    with patch("litellm.completion", return_value=_fake_stream(content, usage)) as mock:
         client = LiteLLMModelClient()
         response = client.complete_structured(_request(), HuntOutput)
 
@@ -82,7 +123,7 @@ def test_completes_structured_and_parses() -> None:
 
 def test_records_invocation() -> None:
     content = json.dumps({"title": "x", "hypothesis": "y"})
-    with patch("litellm.completion", return_value=_fake_completion(content, {})):
+    with patch("litellm.completion", return_value=_fake_stream(content)):
         client = LiteLLMModelClient()
         client.complete_structured(_request(), HuntOutput)
 
@@ -114,32 +155,20 @@ def test_normalize_usage_anthropic_shape() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_cost_from_hidden_params_response_cost() -> None:
-    """response._hidden_params['response_cost'] is the primary cost source."""
+def test_cost_is_priced_from_the_aggregated_usage() -> None:
+    """Streamed calls have no hidden response cost: pricing reads the aggregated usage."""
     content = json.dumps({"title": "x", "hypothesis": "y"})
     usage = {"prompt_tokens": 100, "completion_tokens": 20}
-    completion = _fake_completion(content, usage, hidden_params={"response_cost": 0.0123})
-    with patch("litellm.completion", return_value=completion):
-        client = LiteLLMModelClient()
-        response = client.complete_structured(_request(), HuntOutput)
-
-    assert response.estimated_cost == 0.0123
-    assert client.invocations[0].estimated_cost == 0.0123
-
-
-def test_cost_falls_back_to_completion_cost() -> None:
-    """With no hidden response_cost, fall back to litellm.completion_cost()."""
-    content = json.dumps({"title": "x", "hypothesis": "y"})
-    usage = {"prompt_tokens": 100, "completion_tokens": 20}
-    completion = _fake_completion(content, usage)  # no _hidden_params
     with (
-        patch("litellm.completion", return_value=completion),
+        patch("litellm.completion", return_value=_fake_stream(content, usage)),
         patch("litellm.completion_cost", return_value=0.05) as cost_mock,
     ):
         client = LiteLLMModelClient()
         response = client.complete_structured(_request(), HuntOutput)
 
-    cost_mock.assert_called_once()
+    priced = cost_mock.call_args.args[0]
+    assert priced.usage.prompt_tokens == 100
+    assert priced.usage.completion_tokens == 20
     assert response.estimated_cost == 0.05
     assert client.invocations[0].estimated_cost == 0.05
 
@@ -148,9 +177,8 @@ def test_cost_none_when_unavailable() -> None:
     """Chutes/unknown models: completion_cost raises → estimated_cost is None (not a crash)."""
     content = json.dumps({"title": "x", "hypothesis": "y"})
     usage = {"prompt_tokens": 100, "completion_tokens": 20}
-    completion = _fake_completion(content, usage)
     with (
-        patch("litellm.completion", return_value=completion),
+        patch("litellm.completion", return_value=_fake_stream(content, usage)),
         patch("litellm.completion_cost", side_effect=Exception("no pricing for model")),
     ):
         client = LiteLLMModelClient()
@@ -164,9 +192,8 @@ def test_cost_zero_treated_as_none() -> None:
     """A 0.0 cost (litellm's 'unknown') is normalised to None, not a real $0 charge."""
     content = json.dumps({"title": "x", "hypothesis": "y"})
     usage = {"prompt_tokens": 100, "completion_tokens": 20}
-    completion = _fake_completion(content, usage, hidden_params={"response_cost": 0.0})
     with (
-        patch("litellm.completion", return_value=completion),
+        patch("litellm.completion", return_value=_fake_stream(content, usage)),
         patch("litellm.completion_cost", return_value=0.0),
     ):
         client = LiteLLMModelClient()
@@ -261,7 +288,7 @@ def test_complete_structured_handles_fenced_json() -> None:
     inner = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
     fenced = f"```json\n{inner}\n```"
     usage = {"prompt_tokens": 100, "completion_tokens": 20}
-    with patch("litellm.completion", return_value=_fake_completion(fenced, usage)):
+    with patch("litellm.completion", return_value=_fake_stream(fenced, usage)):
         client = LiteLLMModelClient()
         response = client.complete_structured(_request(), HuntOutput)
 
@@ -285,7 +312,7 @@ def test_complete_structured_tolerates_literal_newlines_in_strings() -> None:
     """LLM JSON with literal newlines inside a string must parse, not trigger a retry."""
     content = '{"title": "Secret", "hypothesis": "found a\nhardcoded key here"}'
     usage = {"prompt_tokens": 10, "completion_tokens": 5}
-    with patch("litellm.completion", return_value=_fake_completion(content, usage)):
+    with patch("litellm.completion", return_value=_fake_stream(content, usage)):
         client = LiteLLMModelClient()
         response = client.complete_structured(_request(), HuntOutput)
 
@@ -333,7 +360,7 @@ def test_timeout_retries_once_at_double_the_deadline() -> None:
     """A timed-out attempt is retried once on the same shape at twice the deadline."""
     content = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
     fake = _ScriptedCompletion(
-        [_timeout_error(), _fake_completion(content, {"prompt_tokens": 5, "completion_tokens": 2})]
+        [_timeout_error(), _fake_stream(content, {"prompt_tokens": 5, "completion_tokens": 2})]
     )
     with patch("litellm.completion", fake):
         response = LiteLLMModelClient().complete_structured(_deadline_request(600), HuntOutput)
@@ -368,3 +395,169 @@ def test_persistent_rate_limit_keeps_the_pre_change_attempt_count() -> None:
     assert [call["timeout"] for call in fake.calls] == [600] * 6
     shapes = ["response_format" in call for call in fake.calls]
     assert shapes == [True, True, True, False, False, False]
+
+
+# ---------------------------------------------------------------------------
+# Streaming: aggregation, usage provenance, marked estimates
+# ---------------------------------------------------------------------------
+
+
+def test_streamed_content_chunks_aggregate_into_one_response() -> None:
+    """Three content chunks aggregate into one ModelResponse with the concatenated content."""
+    content = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
+    chunks = [
+        _chunk({"role": "assistant", "content": content[:7]}),
+        _chunk({"content": content[7:17]}),
+        _chunk({"content": content[17:]}),
+        _chunk({}, finish_reason="stop"),
+        _chunk({}, usage={"prompt_tokens": 9, "completion_tokens": 4}),
+    ]
+    fake = _ScriptedCompletion([chunks])
+    with patch("litellm.completion", fake):
+        response = LiteLLMModelClient().complete_structured(_request(), HuntOutput)
+
+    assert response.parsed.title == "Secret"
+    assert response.parsed.hypothesis == "hardcoded"
+    # One model call, and the dispatch asks for a stream carrying its usage chunk.
+    assert len(fake.calls) == 1
+    assert fake.calls[0]["stream"] is True
+    assert fake.calls[0]["stream_options"] == {"include_usage": True}
+
+
+def test_streamed_reasoning_deltas_aggregate_in_order() -> None:
+    """Reasoning deltas aggregate in order on the one response the loop consumes."""
+    from quarry_models.litellm_client import aggregate_stream_chunks
+
+    chunks = [
+        _chunk({"role": "assistant", "reasoning_content": "first, "}),
+        _chunk({"reasoning_content": "second, "}),
+        _chunk({"reasoning_content": "third"}),
+        _chunk({"content": "answer"}),
+        _chunk({}, finish_reason="stop"),
+    ]
+    aggregated, usage_estimated = aggregate_stream_chunks(
+        chunks, messages=[{"role": "user", "content": "analyze"}]
+    )
+
+    message = aggregated.choices[0].message
+    assert message.content == "answer"
+    assert message.reasoning_content == "first, second, third"
+    assert usage_estimated is True  # no usage chunk in the fake stream
+
+
+def test_streamed_tool_call_deltas_assemble_whole_by_index() -> None:
+    """Tool-call deltas assemble whole — id, name and arguments assembled by index."""
+    from quarry_models.litellm_client import aggregate_stream_chunks
+
+    chunks = [
+        _chunk(
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_a",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": ""},
+                    }
+                ],
+            }
+        ),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"path": '}}]}),
+        _chunk({"tool_calls": [{"index": 0, "function": {"arguments": '"a.txt"}'}}]}),
+        _chunk(
+            {
+                "tool_calls": [
+                    {
+                        "index": 1,
+                        "id": "call_b",
+                        "type": "function",
+                        "function": {"name": "grep", "arguments": '{"pattern": "x"}'},
+                    }
+                ]
+            }
+        ),
+        _chunk({}, finish_reason="tool_calls"),
+    ]
+    aggregated, _ = aggregate_stream_chunks(
+        chunks, messages=[{"role": "user", "content": "analyze"}]
+    )
+
+    tool_calls = aggregated.choices[0].message.tool_calls
+    assert [(call.id, call.function.name, call.function.arguments) for call in tool_calls] == [
+        ("call_a", "read_file", '{"path": "a.txt"}'),
+        ("call_b", "grep", '{"pattern": "x"}'),
+    ]
+
+
+def test_streamed_usage_chunk_is_recorded_as_is_and_unmarked() -> None:
+    """The stream's final usage chunk is the recorded usage, not marked estimated."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    chunks = _fake_stream(
+        content, {"prompt_tokens": 41, "completion_tokens": 7, "total_tokens": 48}
+    )
+    with patch("litellm.completion", return_value=chunks):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    assert (response.token_input, response.token_output) == (41, 7)
+    assert response.usage_estimated is False
+    assert client.invocations[0].usage_estimated is False
+
+
+def test_missing_usage_chunk_yields_a_marked_estimate() -> None:
+    """No usage chunk: the estimate is counted on the aggregated content plus reasoning."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    reasoning = "weigh the evidence first"
+    chunks = [
+        _chunk({"role": "assistant", "reasoning_content": reasoning}),
+        _chunk({"content": content}),
+        _chunk({}, finish_reason="stop"),
+    ]
+    with patch("litellm.completion", return_value=chunks):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.usage_estimated is True
+    assert client.invocations[0].usage_estimated is True
+    assert response.token_input == litellm.token_counter(
+        model=_DEFAULT_MODEL, messages=[{"role": "user", "content": "analyze"}]
+    )
+    assert response.token_output == litellm.token_counter(
+        model=_DEFAULT_MODEL,
+        text=content + reasoning,
+        count_response_tokens=True,
+    )
+
+
+def test_zero_counter_on_non_empty_text_falls_back_to_the_char_heuristic() -> None:
+    """A counter that yields zero never records a free turn; the heuristic supplies it."""
+    from quarry_models.types import CHARS_PER_TOKEN
+
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    chunks = _fake_stream(content)
+    with (
+        patch("litellm.completion", return_value=chunks),
+        patch("litellm.token_counter", return_value=0),
+    ):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.usage_estimated is True
+    assert response.token_output == len(content) // CHARS_PER_TOKEN
+    assert response.token_input == len("analyze") // CHARS_PER_TOKEN
+    assert response.token_output is not None and response.token_output > 0
+
+
+def test_a_call_time_provider_error_keeps_the_pre_change_fallback() -> None:
+    """A non-streaming provider error still falls back to the unstructured shape and parses."""
+    content = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
+    auth = litellm.exceptions.AuthenticationError(
+        message="bad key", model=_DEFAULT_MODEL, llm_provider="anthropic"
+    )
+    fake = _ScriptedCompletion([auth, _fake_stream(content)])
+    with patch("litellm.completion", fake):
+        response = LiteLLMModelClient().complete_structured(_request(), HuntOutput)
+
+    assert response.parsed.title == "Secret"
+    assert ["response_format" in call for call in fake.calls] == [True, False]

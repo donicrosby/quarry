@@ -63,13 +63,19 @@ that carries its work.
 
 ## 4. Build: streaming aggregation and usage
 
-- [ ] 4.1 Write the failing tests: three content chunks aggregate into one
+- [x] 4.1 Write the failing tests: three content chunks aggregate into one
   `ModelResponse` with the concatenated content; reasoning deltas aggregate in
   order; tool-call deltas assemble whole by index; a final usage chunk is recorded
   as-is and unmarked; no usage chunk yields a marked estimate; a zero counter on
   non-empty text falls back to the shared heuristic, still marked; a non-streaming
   provider error keeps the pre-change behavior. Proof: the tests fail on the
-  pre-change tree for the stated reasons.
+  pre-change tree for the stated reasons — `tests/unit/test_litellm_client.py`
+  (`test_streamed_*`, `test_missing_usage_chunk_yields_a_marked_estimate`,
+  `test_zero_counter_on_non_empty_text_falls_back_to_the_char_heuristic`,
+  `test_a_call_time_provider_error_keeps_the_pre_change_fallback`) and the stream
+  fakes in `tests/unit/test_agent_loop.py` and `tests/unit/test_retry_backoff.py`
+  raise `AttributeError: 'list' object has no attribute 'choices'` and the missing
+  `aggregate_stream_chunks` import on the pre-change client.
 - [ ] 4.2 Implement streamed dispatch (`stream=True`,
   `stream_options={"include_usage": True}`), aggregation via litellm's
   `stream_chunk_builder`, the usage provenance check and marked estimate

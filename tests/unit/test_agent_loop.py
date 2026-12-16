@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -700,9 +699,32 @@ def _scripted_litellm(script: list[Any]) -> tuple[Any, list[dict[str, Any]]]:
 
 
 def _completion_payload(payload: dict[str, Any]) -> Any:
-    message = SimpleNamespace(content=json.dumps(payload))
-    choice = SimpleNamespace(message=message, finish_reason="stop")
-    return SimpleNamespace(choices=[choice], usage={"prompt_tokens": 3, "completion_tokens": 2})
+    """A chunk iterator aggregating to *payload*, with a final usage chunk."""
+    model = "anthropic/claude-opus-4-8"
+    base: dict[str, Any] = {
+        "id": "chunk-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": model,
+    }
+    return [
+        {
+            **base,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": json.dumps(payload)},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {
+            **base,
+            "choices": [],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        },
+    ]
 
 
 def test_timeout_then_success_returns_in_one_iteration(tmp_path: Path) -> None:
