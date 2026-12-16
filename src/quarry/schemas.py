@@ -1681,6 +1681,9 @@ class GroundTruthFinding(BaseModel):
     expected_proof_type: str | None = None
 
 
+ModelOutcome = Literal["parsed", "empty_content", "malformed", "truncated", "provider_error"]
+
+
 class ModelInvocation(BaseModel):
     id: str
     scan_id: str
@@ -1689,6 +1692,9 @@ class ModelInvocation(BaseModel):
     role: str
     provider: str
     model: str
+    outcome: ModelOutcome = "parsed"
+    finish_reason: str | None = None
+    max_output_tokens: int | None = None
     # Template provenance fields (ADR-019).
     # Legacy flat fields (prompt_version, prompt_hash) removed — old DB records
     # that contain them deserialize fine because Pydantic ignores extra fields.

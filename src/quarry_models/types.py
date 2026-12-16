@@ -121,6 +121,10 @@ def _empty_strings() -> list[str]:
     return []
 
 
+class EmptyModelContentError(ValueError):
+    """A provider returned no usable content in a completed response."""
+
+
 class ModelRequest(BaseModel):
     task_name: str
     scan_id: str

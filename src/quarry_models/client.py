@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from quarry.schemas import ModelInvocation, RedactionStatus, utc_now
+from quarry.schemas import ModelInvocation, ModelOutcome, RedactionStatus, utc_now
 from quarry_models.panel import resolve
 from quarry_models.types import ModelRequest, ModelResponse
 
@@ -69,8 +69,10 @@ def build_invocation(
     scrubber_hits: int,
     redaction_status: RedactionStatus,
     usage_estimated: bool = False,
+    outcome: ModelOutcome = "parsed",
+    finish_reason: str | None = None,
+    max_output_tokens: int | None = None,
 ) -> ModelInvocation:
-    """Build the provenance record for one model call."""
     return ModelInvocation(
         id=str(uuid4()),
         scan_id=request.scan_id,
@@ -90,10 +92,13 @@ def build_invocation(
         token_input=token_input,
         token_output=token_output,
         cached_tokens=cached_tokens,
-        usage_estimated=usage_estimated,
         estimated_cost=estimated_cost,
         scrubber_hits=scrubber_hits,
         redaction_status=redaction_status,
+        usage_estimated=usage_estimated,
+        outcome=outcome,
+        finish_reason=finish_reason,
+        max_output_tokens=max_output_tokens,
         created_at=utc_now(),
     )
 

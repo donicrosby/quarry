@@ -115,12 +115,21 @@ that carries its work.
   `test_parse_failing_call_cost_counts_toward_the_running_total` /
   `test_budget_halts_before_reprompting_a_costly_failed_call` in
   `tests/unit/test_agent_loop.py`.
-- [ ] 5.2 Implement the record-before-parse order in `complete_structured` with the
+- [x] 5.2 Implement the record-before-parse order in `complete_structured` with the
   outcome markers (`parsed`, `empty_content`, `malformed`, `truncated`,
   `provider_error`), the `outcome` and `finish_reason` fields on `ModelInvocation`
   (back-compat defaults for pre-change rows), provider-error records with
   partial-text estimates or zero counters, and the loop's record-based running cost
-  with the pre-re-prompt budget check. Proof: 5.1's tests pass.
+  with the pre-re-prompt budget check. Proof: 5.1's tests pass on this tip —
+  `tests/unit/test_litellm_client.py` and `tests/unit/test_reporting_activity.py`
+  44 passed; `tests/unit/test_agent_loop.py` 27 passed; `tests/unit/test_hunt_activity.py
+  -k budget_exhaustion` 1 passed. The record is built before parsing and
+  carries `outcome` and `finish_reason` (with `max_output_tokens` for the later
+  budget wiring, defaulting to None); a call-time failure after the retry
+  policy records `provider_error` with a marked partial-text estimate or zero
+  counters; the loop sums the records each call appended for its running cost
+  and checks the cap before a repair re-prompt. ruff check, format --check and
+  pyright are clean.
 - [ ] 5.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the

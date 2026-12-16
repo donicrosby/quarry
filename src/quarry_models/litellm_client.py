@@ -25,7 +25,7 @@ from litellm.exceptions import (
 )
 from pydantic import BaseModel
 
-from quarry.schemas import ModelInvocation, RedactionStatus
+from quarry.schemas import ModelInvocation, ModelOutcome, RedactionStatus
 from quarry_models.client import (
     attach_prompt_ref,
     build_invocation,
@@ -33,7 +33,7 @@ from quarry_models.client import (
     resolve_artifact_backend,
     resolve_provider_model,
 )
-from quarry_models.types import CHARS_PER_TOKEN, ModelRequest, ModelResponse
+from quarry_models.types import CHARS_PER_TOKEN, EmptyModelContentError, ModelRequest, ModelResponse
 
 if TYPE_CHECKING:
     from quarry_artifacts.store import ArtifactStore
@@ -225,15 +225,17 @@ def _count_tokens(counter: Callable[[], Any]) -> int:
     return value if isinstance(value, int) and value > 0 else 0
 
 
-def _collect_stream(stream: Any) -> list[Any]:
-    """Drain a provider stream into its chunks, closing it on every path."""
-    chunks: list[Any] = []
+def _collect_stream(stream: Any, chunks: list[Any]) -> None:
+    """Drain a provider stream into *chunks*, closing it on every path.
+
+    Chunks arrive by reference so a provider failure mid-stream still leaves
+    the partial text for the provider-error record's estimate.
+    """
     try:
         for chunk in stream:
             chunks.append(chunk)
     finally:
         _close_stream(stream)
-    return chunks
 
 
 def _close_stream(stream: Any) -> None:
@@ -321,10 +323,6 @@ class LiteLLMModelClient:
         def _attempt(
             with_response_format: bool, *, timeout_seconds: int, probe_shape: bool
         ) -> tuple[Any, bool]:
-            # max_retries=0: the openai-client's implicit in-SDK retry is pinned
-            # OFF — its Retry-After honoring can wait up to 60s per retry
-            # (minutes-scale wall-clock bleed, cruft-purge proposal §1). The
-            # explicit seconds-scale loop below owns transient-failure retries.
             params: dict[str, Any] = {
                 "model": model_string,
                 "messages": messages,
@@ -347,28 +345,62 @@ class LiteLLMModelClient:
                     max_seconds=self.retry_max_seconds,
                 )
             except Timeout:
+                self.invocations.append(
+                    _build_provider_error_invocation(
+                        request,
+                        provider=provider,
+                        model=model,
+                        partial_text="",
+                        redaction_status=_redaction_status(request),
+                    )
+                )
                 raise
             except Exception as exc:
-                # Only a stream that never opened can ask for the other shape;
-                # an error raised while draining it propagates instead, because
-                # the response already started and a re-request belongs to the
-                # next turn under the loop's corrective feedback.
+                self.invocations.append(
+                    _build_provider_error_invocation(
+                        request,
+                        provider=provider,
+                        model=model,
+                        partial_text="",
+                        redaction_status=_redaction_status(request),
+                    )
+                )
                 if probe_shape:
                     raise _StreamCreateFailed(exc) from exc
                 raise
-            chunks = _collect_stream(stream)
-            return aggregate_stream_chunks(chunks, messages=messages)
+
+            chunks: list[Any] = []
+            try:
+                _collect_stream(stream, chunks)
+            except Exception:
+                self.invocations.append(
+                    _build_provider_error_invocation(
+                        request,
+                        provider=provider,
+                        model=model,
+                        partial_text=_partial_stream_text(chunks),
+                        redaction_status=_redaction_status(request),
+                    )
+                )
+                raise
+
+            if not chunks:
+                self.invocations.append(
+                    _build_provider_error_invocation(
+                        request,
+                        provider=provider,
+                        model=model,
+                        partial_text="",
+                        redaction_status=_redaction_status(request),
+                    )
+                )
+                raise ValueError("streamed completion yielded no chunks")
+            completion, usage_estimated = aggregate_stream_chunks(chunks, messages=messages)
+            return completion, usage_estimated
 
         def _call_with_timeout_retry(
             with_response_format: bool, *, probe_shape: bool
         ) -> tuple[Any, bool]:
-            """One attempt at the resolved deadline, one retry at twice it.
-
-            ``litellm.Timeout`` is deliberately outside ``TRANSIENT_EXCEPTIONS``,
-            so each attempt is exactly one provider call. A second timeout
-            propagates to the loop, which burns the iteration; the policy lives
-            here alone, so client and loop retries cannot multiply.
-            """
             try:
                 return _attempt(
                     with_response_format,
@@ -390,28 +422,15 @@ class LiteLLMModelClient:
             completion, usage_estimated = _call_with_timeout_retry(
                 with_response_format=True, probe_shape=True
             )
-        except Timeout:
-            # The timeout policy owns this failure. Falling back to the
-            # unstructured shape here would multiply attempts and hand the loop
-            # a different error than the one its burn path expects.
-            raise
         except _StreamCreateFailed:
-            # Provider doesn't support response_format — fall back to unstructured.
             completion, usage_estimated = _call_with_timeout_retry(
                 with_response_format=False, probe_shape=False
             )
 
         content = _content(completion)
-        _log.debug("raw response [%s/%s]: %s", provider, model, content[:600])
-        parsed = parse_model_json(extract_json(content), response_model)
+        finish_reason = _finish_reason(completion)
         token_input, token_output, cached = normalize_usage(_usage_dict(completion))
         estimated_cost = _completion_cost(completion)
-        redaction_status = (
-            RedactionStatus.REDACTED
-            if request.redaction_policy.enabled
-            else RedactionStatus.NOT_REQUIRED
-        )
-
         invocation = build_invocation(
             request,
             provider=provider,
@@ -421,13 +440,24 @@ class LiteLLMModelClient:
             cached_tokens=cached,
             estimated_cost=estimated_cost,
             scrubber_hits=request.scrubber_hits,
-            redaction_status=redaction_status,
+            redaction_status=_redaction_status(request),
             usage_estimated=usage_estimated,
+            finish_reason=finish_reason,
         )
         attach_prompt_ref(
             invocation, request, artifact_store=self._artifact_store, backend=self._backend
         )
         self.invocations.append(invocation)
+
+        try:
+            parsed = parse_model_json(extract_json(content), response_model)
+        except Exception:
+            invocation.outcome = _response_outcome(content, finish_reason)
+            raise
+        invocation.outcome = _classify_parse_outcome(content, finish_reason, parsed)
+        if invocation.outcome != "parsed":
+            msg = "completion content is empty or truncated"
+            raise EmptyModelContentError(msg)
         return ModelResponse(
             parsed=parsed,
             provider=provider,
@@ -439,10 +469,94 @@ class LiteLLMModelClient:
             cached_tokens=cached,
             usage_estimated=usage_estimated,
             estimated_cost=estimated_cost,
-            finish_reason=_finish_reason(completion),
-            redaction_status=redaction_status,
+            finish_reason=finish_reason,
+            redaction_status=invocation.redaction_status,
             reasoning_text=_reasoning_text(completion),
         )
+
+
+def _redaction_status(request: ModelRequest) -> RedactionStatus:
+    return (
+        RedactionStatus.REDACTED
+        if request.redaction_policy.enabled
+        else RedactionStatus.NOT_REQUIRED
+    )
+
+
+def _response_outcome(content: str, finish_reason: str | None) -> ModelOutcome:
+    if finish_reason == "length":
+        return "truncated"
+    if not content.strip():
+        return "empty_content"
+    return "malformed"
+
+
+def _classify_parse_outcome(content: str, finish_reason: str | None, parsed: Any) -> ModelOutcome:
+    if finish_reason == "length":
+        return "truncated"
+    if not content.strip():
+        return "empty_content"
+    return "parsed" if parsed is not None else "malformed"
+
+
+def _partial_stream_text(chunks: list[Any]) -> str:
+    parts: list[str] = []
+    for chunk in chunks:
+        raw_choices: object = (
+            cast("dict[str, Any]", chunk).get("choices", [])
+            if isinstance(chunk, dict)
+            else getattr(chunk, "choices", [])
+        )
+        if not isinstance(raw_choices, list):
+            continue
+        choices = cast("list[Any]", raw_choices)
+        if not choices:
+            continue
+        choice: Any = choices[0]
+        raw_delta: object = (
+            cast("dict[str, Any]", choice).get("delta", {})
+            if isinstance(choice, dict)
+            else getattr(choice, "delta", None)
+        )
+        if isinstance(raw_delta, dict):
+            text: object = cast("dict[str, Any]", raw_delta).get("content")
+        else:
+            text = getattr(raw_delta, "content", None)
+        if isinstance(text, str):
+            parts.append(text)
+    return "".join(parts)
+
+
+def _build_provider_error_invocation(
+    request: ModelRequest,
+    *,
+    provider: str,
+    model: str,
+    partial_text: str,
+    redaction_status: RedactionStatus,
+) -> ModelInvocation:
+    if partial_text:
+        token_input = sum(len(message.content) for message in request.messages) // CHARS_PER_TOKEN
+        token_output = len(partial_text) // CHARS_PER_TOKEN
+        usage_estimated = True
+    else:
+        token_input = token_output = 0
+        usage_estimated = False
+    invocation = build_invocation(
+        request,
+        provider=provider,
+        model=model,
+        token_input=token_input,
+        token_output=token_output,
+        cached_tokens=None,
+        estimated_cost=None,
+        scrubber_hits=request.scrubber_hits,
+        redaction_status=redaction_status,
+        usage_estimated=usage_estimated,
+        outcome="provider_error",
+        finish_reason=None,
+    )
+    return invocation
 
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*\n?(.*?)\n?```", re.DOTALL)

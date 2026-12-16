@@ -66,6 +66,7 @@ from quarry_models.redaction import neutralize_target_content_tags, scrub
 from quarry_models.types import (
     CHARS_PER_TOKEN,
     BudgetSpec,
+    EmptyModelContentError,
     ModelMessage,
     ModelRequest,
     PromptProvenance,
@@ -88,6 +89,27 @@ _RESET_RECENT_TURNS = 2
 # One-line cap on a turn's condensed tool-result observation. A verbose
 # read_file/grep output must not re-inflate the context the reset just shrank.
 _OBSERVATION_MAX_CHARS = 200
+
+
+def _invocation_snapshot(client: Any) -> list[Any]:
+    records = getattr(client, "invocations", None)
+    if not isinstance(records, list):
+        return []
+    return list(cast("list[Any]", records))
+
+
+def _has_invocation_records(client: Any) -> bool:
+    return isinstance(getattr(client, "invocations", None), list)
+
+
+def _recorded_cost(invocations: list[Any]) -> float | None:
+    total = 0.0
+    for invocation in invocations:
+        cost = getattr(invocation, "estimated_cost", None)
+        if not isinstance(cost, int | float):
+            return None
+        total += float(cost)
+    return total
 
 
 def _hash_text(text: str) -> str:
@@ -627,8 +649,6 @@ def run_agent_loop(
         reprompt_rejected_refs: list[str] = []
         # Scrubbed hypothesis of the first accepted ProposedAction (if any).
         accepted_reasoning_summary: str | None = None
-        # Bound inside the sub-loop on a successful model call; remain None only when
-        # model_call_failed is set (the `continue` below skips every use of them).
         response: Any = None
         parsed: Any = None
         while True:
@@ -645,17 +665,42 @@ def run_agent_loop(
             req_kwargs["stream_idle_timeout_seconds"] = stream_idle_timeout_seconds
             request = ModelRequest(**req_kwargs)  # type: ignore[arg-type]
             _log.info("[%s turn=%d] → model", agent_kind, iteration)
-            # Open models intermittently emit unparseable/non-conforming JSON.
-            # Schema/parse failures → bounded re-prompt (parse_retries) that does NOT
-            # burn a real iteration, mirroring the ADR-020 reasoning-retry pattern.
-            # Provider/network failures (timeout, etc.) still burn an iteration so
-            # the loop naturally backs off on transient outages.
+            before_invocations = _invocation_snapshot(client)
             try:
                 if limiter is not None:
                     limiter.acquire()
                 response = client.complete_structured(request, response_model)
-            except ValidationError as exc:
+                if _has_invocation_records(client):
+                    recorded = _recorded_cost(
+                        _invocation_snapshot(client)[len(before_invocations) :]
+                    )
+                    turn_cost = (
+                        recorded
+                        if recorded is not None
+                        else float(getattr(response, "estimated_cost", 0.0) or 0.0)
+                    )
+                else:
+                    turn_cost = cost_per_iteration + float(
+                        getattr(response, "estimated_cost", 0.0) or 0.0
+                    )
+                total_cost += turn_cost
+            except (ValidationError, EmptyModelContentError) as exc:
                 # Schema / parse failure — re-prompt in-place without burning iteration.
+                after_invocations = _invocation_snapshot(client)
+                failed_call_cost = _recorded_cost(after_invocations[len(before_invocations) :])
+                if failed_call_cost is not None:
+                    total_cost += failed_call_cost
+                if budget_spec.max_cost_usd is not None and total_cost >= budget_spec.max_cost_usd:
+                    return _finish(
+                        AgentLoopResult(
+                            final_answer=None,
+                            steps=steps,
+                            iterations_used=iteration,
+                            total_cost=total_cost,
+                            stop_reason="budget_exceeded",
+                            unauthorized_tool_denials=list(unauthorized_denials),
+                        )
+                    )
                 parse_retries += 1
                 _log.warning(
                     "[%s turn=%d] schema/parse failure (retry %d/%d): %s",
@@ -695,6 +740,21 @@ def run_agent_loop(
                 history.append(ModelMessage(role="user", content=feedback))
                 continue  # re-prompt this turn (does NOT advance iteration)
             except Exception as exc:
+                after_invocations = _invocation_snapshot(client)
+                failed_call_cost = _recorded_cost(after_invocations[len(before_invocations) :])
+                if failed_call_cost is not None:
+                    total_cost += failed_call_cost
+                if budget_spec.max_cost_usd is not None and total_cost >= budget_spec.max_cost_usd:
+                    return _finish(
+                        AgentLoopResult(
+                            final_answer=None,
+                            steps=steps,
+                            iterations_used=iteration,
+                            total_cost=total_cost,
+                            stop_reason="budget_exceeded",
+                            unauthorized_tool_denials=list(unauthorized_denials),
+                        )
+                    )
                 # Provider/network failure — burn this iteration, let the model retry later.
                 _log.warning(
                     "[%s turn=%d] model call failed (%s: %s); retrying next turn",
@@ -920,11 +980,9 @@ def run_agent_loop(
             )
         )
 
-        # Accumulate cost
-        total_cost += cost_per_iteration
-        if hasattr(response, "estimated_cost") and response.estimated_cost:
-            total_cost += float(response.estimated_cost)
-
+        # Accumulate synthetic cost only for legacy clients that do not record calls.
+        if not _has_invocation_records(client):
+            total_cost += cost_per_iteration
         if not tool_calls:
             _log.info("[%s turn=%d] final answer", agent_kind, iteration)
             # No tool calls → final answer
