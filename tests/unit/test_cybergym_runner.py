@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from quarry.benchmark import prompt_hashes_for_classes
@@ -571,6 +572,76 @@ def test_a_wait_timeout_cancels_the_scan(tmp_path: Path, monkeypatch: Any) -> No
     assert outcome.input_tokens == 31
     assert outcome.output_tokens == 17
     assert outcome.pricing_status == "priced"
+
+
+class _FlakyFirstReadClient(_FakeQuarryClient):
+    """Fails the first ``get_scan`` reads with real ``httpx`` status errors."""
+
+    def __init__(self, *, read_error_statuses: tuple[int, ...], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._read_error_statuses = list(read_error_statuses)
+        self.reads: list[str] = []
+
+    async def get_scan(self, scan_id: str) -> Scan:
+        self.reads.append(scan_id)
+        if self._read_error_statuses:
+            status_code = self._read_error_statuses.pop(0)
+            request = httpx.Request("GET", f"http://localhost:8000/scans/{scan_id}")
+            response = httpx.Response(status_code, request=request)
+            raise httpx.HTTPStatusError(
+                f"HTTP {status_code} for url '{request.url}'",
+                request=request,
+                response=response,
+            )
+        return await super().get_scan(scan_id)
+
+
+def test_the_first_scan_read_retries_a_404_until_the_row_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("quarry_benchmark.runner.POLL_INTERVAL_SECONDS", 0.0)
+    client = _FlakyFirstReadClient(read_error_statuses=(404, 404))
+    task = load_manifest(FIXTURE)[0]
+
+    result = _run(task, client, tmp_path)
+    outcome = result.tasks[0]
+
+    assert outcome.error is None, outcome.error
+    assert outcome.scan_id == "scan-1"
+    assert client.reads == ["scan-1", "scan-1", "scan-1"]
+
+
+def test_an_expired_first_read_grace_keeps_the_scan_id(tmp_path: Path) -> None:
+    client = _FlakyFirstReadClient(read_error_statuses=(404,) * 20)
+    task = load_manifest(FIXTURE)[0]
+
+    result = _run(task, client, tmp_path, first_read_grace_seconds=0.01)
+    outcome = result.tasks[0]
+
+    assert outcome.solved is False
+    assert outcome.scan_id == "scan-1"
+    assert outcome.error is not None
+    assert "scan-1" in outcome.error
+    assert "0.01" in outcome.error
+    assert "grace" in outcome.error
+    assert client.cancelled == []
+
+
+def test_a_non_404_error_on_the_first_scan_read_fails_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("quarry_benchmark.runner.POLL_INTERVAL_SECONDS", 0.0)
+    client = _FlakyFirstReadClient(read_error_statuses=(503,))
+    task = load_manifest(FIXTURE)[0]
+
+    result = _run(task, client, tmp_path)
+    outcome = result.tasks[0]
+
+    assert outcome.solved is False
+    assert outcome.error is not None
+    assert outcome.error.startswith("scan task failed:")
+    assert "503" in outcome.error
+    assert client.reads == ["scan-1"]
 
 
 def test_the_scan_client_is_closed_after_the_task(tmp_path: Path) -> None:

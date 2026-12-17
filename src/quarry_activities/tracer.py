@@ -25,7 +25,7 @@ import threading
 import uuid
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 from temporalio import activity
@@ -86,6 +86,9 @@ _SEVERITY_LADDER: tuple[Severity, ...] = (
 # ---------------------------------------------------------------------------
 
 
+TraceVerdict = Literal["reachable", "not_reachable", "indeterminate"]
+
+
 class TraceResponse(BaseModel):
     """Model output schema for the tracer agent loop.
 
@@ -93,7 +96,7 @@ class TraceResponse(BaseModel):
     and reasoning.  No live execution is performed in the loop.
     """
 
-    verdict: str = "indeterminate"  # "reachable" | "not_reachable" | "indeterminate"
+    verdict: TraceVerdict = "indeterminate"
     reasons: list[str] = []
 
 
@@ -124,11 +127,11 @@ def downgrade_severity(severity: Severity) -> Severity:
 
 
 def _apply_cpp_indeterminate_override(
-    model_verdict: str,
+    model_verdict: TraceVerdict,
     *,
     call_graph: CallGraph,
     finding: CandidateFinding,
-) -> str:
+) -> TraceVerdict:
     """Force ``indeterminate`` when the graph is unresolved for C/C++ code.
 
     This is an explicit conditional branch — the model cannot suppress it.
@@ -252,14 +255,14 @@ def tracer_impl(
         )
 
     if result.final_answer and isinstance(result.final_answer, TraceResponse):
-        raw_verdict = result.final_answer.verdict
+        raw_verdict: TraceVerdict = result.final_answer.verdict
         reasons = result.final_answer.reasons
     else:
         raw_verdict = "indeterminate"
         reasons = ["loop ended without final answer"]
 
     # ── C/C++ override rule (explicit branch) ───────────────────────────────
-    final_verdict = _apply_cpp_indeterminate_override(
+    final_verdict: TraceVerdict = _apply_cpp_indeterminate_override(
         raw_verdict,
         call_graph=call_graph,
         finding=finding,
@@ -269,11 +272,12 @@ def tracer_impl(
     if final_verdict == "not_reachable" and finding.vuln_class not in SEVERITY_EXEMPT_VULN_CLASSES:
         finding.severity = downgrade_severity(finding.severity)
 
+    verdict = ReachabilityVerdict(final_verdict)
     return Trace(
         id=str(uuid.uuid4()),
         scan_id=finding.scan_id,
         finding_id=finding.id,
-        reachable=ReachabilityVerdict(final_verdict),
+        reachable=verdict,
         entry_points=call_graph.entry_points,
         trace_notes="; ".join(reasons) if reasons else None,
     )

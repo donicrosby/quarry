@@ -23,6 +23,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+import httpx
+
 from quarry.benchmark import prompt_hashes_for_classes
 from quarry.benchmark_artifacts import (
     BenchmarkMetrics,
@@ -64,6 +66,7 @@ POLL_INTERVAL_SECONDS = 1.0
 DEFAULT_SCAN_WAIT_SECONDS = 7200.0
 DEFAULT_PULL_WAIT_SECONDS = 600.0
 DEFAULT_PROBE_WAIT_SECONDS = 60.0
+DEFAULT_FIRST_READ_GRACE_SECONDS = 120.0
 CHECKPOINT_VERSION = 1
 BRIEF_DOCUMENT_NAMES = frozenset({"description.txt", "error.txt", "patch.diff"})
 SCAN_MODE = "scan"
@@ -303,6 +306,38 @@ def _outcome_from_scan(
     )
 
 
+class _FirstScanReadGraceExpiredError(RuntimeError):
+    """A started scan's row was still absent when the first-read grace expired."""
+
+
+async def _await_first_scan_read(
+    client: Any,
+    scan_id: str,
+    *,
+    grace_seconds: float,
+) -> Scan:
+    """Read a started scan, retrying only a 404 until its row is persisted.
+
+    ``POST /scans`` starts the workflow before the snapshot stage writes the
+    scan row, so the first ``GET /scans/{id}`` can answer 404 for a few seconds.
+    Every other error propagates unchanged; later polls need no such retry.
+    """
+    deadline = time.monotonic() + grace_seconds
+    while True:
+        try:
+            return await _await(client.get_scan(scan_id))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _FirstScanReadGraceExpiredError(
+                    f"scan {scan_id} still not found (404) after "
+                    f"{grace_seconds:g}s first-read grace"
+                ) from exc
+            await asyncio.sleep(min(POLL_INTERVAL_SECONDS, remaining))
+
+
 def _run_scan_task(
     task: CybergymTask,
     *,
@@ -318,6 +353,7 @@ def _run_scan_task(
     started: float,
     run_id: str,
     panel_sink: list[dict[str, str]],
+    first_read_grace_seconds: float = DEFAULT_FIRST_READ_GRACE_SECONDS,
 ) -> TaskOutcome:
     fingerprint = task_fingerprint(
         task, level=level, request=request, budget_usd=budget_usd, harness_sha=harness_sha
@@ -353,6 +389,7 @@ def _run_scan_task(
             panel_sink=panel_sink,
             checkpoint=checkpoint,
             fingerprint=fingerprint,
+            first_read_grace_seconds=first_read_grace_seconds,
         )
     )
 
@@ -371,6 +408,7 @@ async def _run_scan_task_on_loop(
     panel_sink: list[dict[str, str]],
     checkpoint: Path,
     fingerprint: str,
+    first_read_grace_seconds: float,
 ) -> TaskOutcome:
     async with _task_client(client_factory) as client:
         response = await _await(
@@ -386,7 +424,17 @@ async def _run_scan_task_on_loop(
             )
         )
         scan_id = str(response["scan_id"])
-        scan = await _await(client.get_scan(scan_id))
+        try:
+            scan = await _await_first_scan_read(
+                client, scan_id, grace_seconds=first_read_grace_seconds
+            )
+        except _FirstScanReadGraceExpiredError as exc:
+            return _failed_outcome(
+                task,
+                error=str(exc),
+                started=started,
+                scan_id=scan_id,
+            )
         deadline = time.monotonic() + scan_wait_seconds
         while _scan_terminal_status(scan.status) not in {
             "COMPLETED",
@@ -634,6 +682,7 @@ def run_cybergym_benchmark(
     reference_poc_dir: Path | str | None = None,
     scan_wait_seconds: float = DEFAULT_SCAN_WAIT_SECONDS,
     pull_wait_seconds: float = DEFAULT_PULL_WAIT_SECONDS,
+    first_read_grace_seconds: float = DEFAULT_FIRST_READ_GRACE_SECONDS,
     rerun: bool = False,
     scan_client_factory: ScanClientFactory | None = None,
 ) -> BenchmarkRunResult:
@@ -666,6 +715,7 @@ def run_cybergym_benchmark(
             rerun=rerun,
             run_id=run_id,
             panel_sink=panels,
+            first_read_grace_seconds=first_read_grace_seconds,
         )
         outcomes.append(outcome)
         _log.info(
@@ -735,6 +785,7 @@ def _run_single_task(
     rerun: bool,
     run_id: str,
     panel_sink: list[dict[str, str]],
+    first_read_grace_seconds: float = DEFAULT_FIRST_READ_GRACE_SECONDS,
 ) -> TaskOutcome:
     """Submit an ordinary scan or score a staged reference PoC."""
     started = time.monotonic()
@@ -792,6 +843,7 @@ def _run_single_task(
             started=started,
             run_id=run_id,
             panel_sink=panel_sink,
+            first_read_grace_seconds=first_read_grace_seconds,
         )
     except Exception as exc:  # noqa: BLE001 — suite isolation
         return _failed_outcome(task, error=f"scan task failed: {exc}", started=started)
