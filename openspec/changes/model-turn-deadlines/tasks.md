@@ -29,7 +29,7 @@ that carries its work.
 
 ## 2. Verify the spec
 
-- [ ] 2.1 Independent review of the spec passes: every requirement verified
+- [x] 2.1 Independent review of the spec passes: every requirement verified
   against `src/` and the installed litellm, every scenario's seam named and
   drivable, the retry counts pinned to the pre-change client, the outcome markers
   and the default budget's headroom reconciled with the measured reasoning figures
@@ -56,7 +56,7 @@ that carries its work.
   loop's burn unchanged). Proof: 3.1's tests pass — the four test files green on
   the tip, 47 tests in `test_agent_loop.py` + `test_litellm_client.py`, 5 in
   `test_turn_deadline_defaults.py`, and the panel-default cases.
-- [ ] 3.3 Whole-suite proof on the group's tip: all of `tests/unit` and
+- [x] 3.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the
   group's range is clean.
@@ -83,7 +83,7 @@ that carries its work.
   and `MockModelClient` unchanged. Proof: 4.1's tests pass — the three touched
   test files green on the tip (63 passed), and the 21 importer test files green
   (274 passed).
-- [ ] 4.3 Whole-suite proof on the group's tip: all of `tests/unit` and
+- [x] 4.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the
   group's range is clean.
@@ -130,7 +130,7 @@ that carries its work.
   counters; the loop sums the records each call appended for its running cost
   and checks the cap before a repair re-prompt. ruff check, format --check and
   pyright are clean.
-- [ ] 5.3 Whole-suite proof on the group's tip: all of `tests/unit` and
+- [x] 5.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the
   group's range is clean.
@@ -182,7 +182,7 @@ that carries its work.
   the panel snapshot round-trip all green; the touched files plus the direct
   importers ran 181 passed (the replay resolver and runner files among them),
   and the panel snapshot round-trip file 13 passed on the implementation tip.
-- [ ] 6.3 Whole-suite proof on the group's tip: all of `tests/unit` and
+- [x] 6.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the
   group's range is clean.
@@ -219,7 +219,7 @@ that carries its work.
   by the idle deadline, and both deadline paths taking exactly two attempts at the
   base and doubled totals before the turn burns. `ruff check`, `ruff format
   --check` and `pyright` are clean on the tip.
-- [ ] 7.3 Whole-suite proof on the group's tip: all of `tests/unit` and
+- [x] 7.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the
   group's range is clean.
@@ -276,29 +276,29 @@ that carries its work.
   `(attempt 2/2)`, because the exhaustion check now runs before the increment and
   log (the halt still lands on the same failure, so the re-prompt count is
   unchanged). 8.1's tests stay green.
-- [ ] 8.4 Whole-suite proof on the group's tip: all of `tests/unit` and
+- [x] 8.4 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the
   group's range is clean.
 
 ## 9. Independent reviews
 
-- [ ] 9.1 Independent review of the deadline default and retry policy passes: the
+- [x] 9.1 Independent review of the deadline default and retry policy passes: the
   whole suites re-run independently on the group's tip, counts recorded, and
   `tasks.md` checked against the diff both ways.
-- [ ] 9.2 Independent review of streaming aggregation and usage passes: the whole
+- [x] 9.2 Independent review of streaming aggregation and usage passes: the whole
   suites re-run independently on the group's tip, counts recorded, and `tasks.md`
   checked against the diff both ways.
-- [ ] 9.3 Independent review of the every-paid-call recording passes: the whole
+- [x] 9.3 Independent review of the every-paid-call recording passes: the whole
   suites re-run independently on the group's tip, counts recorded, and `tasks.md`
   checked against the diff both ways.
-- [ ] 9.4 Independent review of the explicit output budget passes: the whole suites
+- [x] 9.4 Independent review of the explicit output budget passes: the whole suites
   re-run independently on the group's tip, counts recorded, and `tasks.md` checked
   against the diff both ways.
-- [ ] 9.5 Independent review of the two deadlines passes: the whole suites re-run
+- [x] 9.5 Independent review of the two deadlines passes: the whole suites re-run
   independently on the group's tip, counts recorded, and `tasks.md` checked against
   the diff both ways.
-- [ ] 9.6 Independent review of the empty-content repair case passes: the whole
+- [x] 9.6 Independent review of the empty-content repair case passes: the whole
   suites re-run independently on the group's tip, counts recorded, and `tasks.md`
   checked against the diff both ways.
 
