@@ -35,7 +35,13 @@ from quarry_models.client import (
     resolve_artifact_backend,
     resolve_provider_model,
 )
-from quarry_models.types import CHARS_PER_TOKEN, EmptyModelContentError, ModelRequest, ModelResponse
+from quarry_models.types import (
+    CHARS_PER_TOKEN,
+    EmptyModelContentError,
+    ModelRequest,
+    ModelResponse,
+    TruncatedModelOutputError,
+)
 
 if TYPE_CHECKING:
     from quarry_artifacts.store import ArtifactStore
@@ -560,8 +566,8 @@ class LiteLLMModelClient:
         if invocation.outcome != "parsed":
             if not content.strip():
                 raise EmptyModelContentError(_EMPTY_CONTENT_DETAIL)
-            msg = "completion content was cut at the output budget before it parsed"
-            raise EmptyModelContentError(msg)
+            msg = "completion content was cut at the output budget and may be incomplete"
+            raise TruncatedModelOutputError(msg)
         return ModelResponse(
             parsed=parsed,
             provider=provider,

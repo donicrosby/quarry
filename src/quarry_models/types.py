@@ -126,6 +126,10 @@ class EmptyModelContentError(ValueError):
     """A provider returned no usable content in a completed response."""
 
 
+class TruncatedModelOutputError(EmptyModelContentError):
+    """A provider response was cut at the output budget."""
+
+
 class ModelRequest(BaseModel):
     task_name: str
     scan_id: str

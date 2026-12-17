@@ -15,7 +15,12 @@ from pydantic import BaseModel, ValidationError
 from quarry.schemas import DEFAULT_MAX_OUTPUT_TOKENS
 from quarry_models.client import normalize_usage
 from quarry_models.litellm_client import LiteLLMModelClient
-from quarry_models.types import EmptyModelContentError, ModelMessage, ModelRequest
+from quarry_models.types import (
+    EmptyModelContentError,
+    ModelMessage,
+    ModelRequest,
+    TruncatedModelOutputError,
+)
 
 
 class HuntOutput(BaseModel):
@@ -265,6 +270,27 @@ def test_an_empty_reply_cut_at_the_budget_is_truncated_and_empty() -> None:
     assert client.invocations[0].outcome == "truncated"
     assert client.invocations[0].finish_reason == "length"
     assert client.invocations[0].estimated_cost == 0.05
+
+
+def test_a_truncated_but_parsed_reply_raises_the_truncation_error() -> None:
+    """Non-empty valid JSON cut at the budget is recorded as truncated, not empty."""
+    content = '{"title":"done","hypothesis":"done"}'
+    usage = {"prompt_tokens": 100, "completion_tokens": 8192}
+    completion = _completion_from_stream(
+        content, finish_reason="length", usage=usage, response_cost=0.05
+    )
+    client = LiteLLMModelClient()
+
+    with (
+        patch("litellm.completion", return_value=_stream(content, usage, "length")),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        pytest.raises(TruncatedModelOutputError),
+    ):
+        client.complete_structured(_request(), HuntOutput)
+
+    assert len(client.invocations) == 1
+    assert client.invocations[0].outcome == "truncated"
+    assert client.invocations[0].finish_reason == "length"
 
 
 def test_streamed_parse_failure_records_usage_and_cost() -> None:

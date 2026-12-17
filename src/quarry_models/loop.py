@@ -72,6 +72,7 @@ from quarry_models.types import (
     ModelRequest,
     PromptProvenance,
     ProviderPolicy,
+    TruncatedModelOutputError,
 )
 from quarry_prompts import get_registry
 from quarry_prompts.build_prompt import build_prompt
@@ -762,7 +763,9 @@ def run_agent_loop(
                 # and a warning naming it, on the same bounded counter. The label
                 # counts the attempted repair, so it starts at 1 and never passes
                 # the bound.
-                if isinstance(exc, EmptyModelContentError):
+                if isinstance(exc, EmptyModelContentError) and not isinstance(
+                    exc, TruncatedModelOutputError
+                ):
                     _log.warning(
                         "[%s turn=%d] empty-content repair (attempt %d/%d): %s",
                         agent_kind,

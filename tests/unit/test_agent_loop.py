@@ -25,6 +25,7 @@ from quarry_models.types import (
     EmptyModelContentError,
     ModelRequest,
     ModelResponse,
+    TruncatedModelOutputError,
 )
 from quarry_tools.builtins import BUILTIN_REGISTRY
 from quarry_tools.runner import ToolRunner
@@ -585,6 +586,64 @@ def test_a_truncated_empty_reply_still_gets_the_empty_reply_feedback(tmp_path: P
     assert client.feedbacks == [_render_feedback("empty_content", {"retries_remaining": 1})]
 
 
+def test_a_truncated_but_parsed_reply_is_not_told_its_reply_was_empty(
+    tmp_path: Path,
+) -> None:
+    """A non-empty reply cut at the budget gets cut feedback, not empty feedback."""
+    truncated_detail = "completion content was cut at the output budget and may be incomplete"
+
+    class _TruncatedParsedThenAnswer:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.feedbacks: list[str] = []
+            self.invocations: list[ModelInvocation] = []
+
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                self.invocations.append(
+                    ModelInvocation(
+                        id="inv-truncated-parsed",
+                        scan_id="scan-1",
+                        workspace_id="local",
+                        task_name="hunt-loop",
+                        role="hunt",
+                        provider="mock",
+                        model="mock",
+                        estimated_cost=0.0,
+                        created_at=utc_now(),
+                        outcome="truncated",
+                        finish_reason="length",
+                    )
+                )
+                raise TruncatedModelOutputError(truncated_detail)
+            self.feedbacks.append(request.messages[-1].content)
+            return _answer(response_model)
+
+    client = _TruncatedParsedThenAnswer()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.calls == 2
+    assert client.invocations[0].outcome == "truncated"
+    feedback = client.feedbacks[0]
+    assert "cut" in feedback.lower()
+    assert "empty" not in feedback.lower(), (
+        f"feedback for a truncated-but-parsed reply claims it was empty: {feedback!r}"
+    )
+
+
 def test_non_empty_malformed_output_keeps_the_generic_schema_repair_feedback(
     tmp_path: Path,
 ) -> None:
@@ -657,8 +716,8 @@ def test_the_repair_warning_labels_attempts_within_the_bound(
     ]
     assert len(repairs) == 2
     assert "empty" in repairs[0]
-    assert "1/2" in repairs[0]
-    assert "2/2" in repairs[1]
+    assert "attempt 1/2" in repairs[0]
+    assert "attempt 2/2" in repairs[1]
     assert all("3/2" not in line for line in repairs)
 
 
