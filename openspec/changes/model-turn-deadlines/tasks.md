@@ -264,13 +264,18 @@ that carries its work.
   the schema-repair template; the four loop cases and four client cases are green in
   `tests/unit/test_agent_loop.py` and `tests/unit/test_litellm_client.py`.
   `ruff check`, `ruff format --check` and `pyright` are clean on the tip.
-- [ ] 8.3 Fix the repair warning's attempt label: the counter increments before the
+- [x] 8.3 Fix the repair warning's attempt label: the counter increments before the
   log today, so the exhausting failure prints `max+1/max`. Make the warning label the
   attempt `n/max_parse_retries` with `n` starting at 1 and never exceeding
   `max_parse_retries` (a one-line fix to the increment/log order or the logged count).
   Proof (red-first): a test capturing the warning on persistent empty content asserts
-  the first repair reads `1/max` and no warning reads above `max/max`; it fails on the
-  current label and passes after the fix. 8.1's tests stay green.
+  the first repair reads `1/max` and no warning reads above `max/max`; it failed on
+  the current label (three warnings, `retry 1/2`, `retry 2/2`, `retry 3/2`) and
+  passes after the fix — `test_the_repair_warning_labels_attempts_within_the_bound`
+  captures exactly two warnings, `empty-content repair (attempt 1/2)` and
+  `(attempt 2/2)`, because the exhaustion check now runs before the increment and
+  log (the halt still lands on the same failure, so the re-prompt count is
+  unchanged). 8.1's tests stay green.
 - [ ] 8.4 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the

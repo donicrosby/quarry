@@ -734,29 +734,7 @@ def run_agent_loop(
                             unauthorized_tool_denials=list(unauthorized_denials),
                         )
                     )
-                parse_retries += 1
-                # Render repair feedback from the registry template (ADR-019). An
-                # empty reply is its own case: it gets the empty-content feedback
-                # and a warning naming it, on the same bounded counter.
-                if isinstance(exc, EmptyModelContentError):
-                    _log.warning(
-                        "[%s turn=%d] empty-content repair (retry %d/%d): %s",
-                        agent_kind,
-                        iteration,
-                        parse_retries,
-                        max_parse_retries,
-                        exc,
-                    )
-                else:
-                    _log.warning(
-                        "[%s turn=%d] schema/parse failure (retry %d/%d): %s",
-                        agent_kind,
-                        iteration,
-                        parse_retries,
-                        max_parse_retries,
-                        exc,
-                    )
-                if parse_retries > max_parse_retries:
+                if parse_retries >= max_parse_retries:
                     # Exhausted parse retries — halt cleanly.
                     steps.append(
                         AgentStep(
@@ -777,14 +755,37 @@ def run_agent_loop(
                             unauthorized_tool_denials=list(unauthorized_denials),
                         )
                     )
+                parse_retries += 1
+                retries_remaining = max_parse_retries - parse_retries
+                # Render repair feedback from the registry template (ADR-019). An
+                # empty reply is its own case: it gets the empty-content feedback
+                # and a warning naming it, on the same bounded counter. The label
+                # counts the attempted repair, so it starts at 1 and never passes
+                # the bound.
                 if isinstance(exc, EmptyModelContentError):
+                    _log.warning(
+                        "[%s turn=%d] empty-content repair (attempt %d/%d): %s",
+                        agent_kind,
+                        iteration,
+                        parse_retries,
+                        max_parse_retries,
+                        exc,
+                    )
                     feedback = _render_empty_content_feedback(
-                        retries_remaining=max_parse_retries - parse_retries,
+                        retries_remaining=retries_remaining,
                     )
                 else:
+                    _log.warning(
+                        "[%s turn=%d] schema/parse failure (attempt %d/%d): %s",
+                        agent_kind,
+                        iteration,
+                        parse_retries,
+                        max_parse_retries,
+                        exc,
+                    )
                     feedback = _render_schema_repair_feedback(
                         error_detail=str(exc),
-                        retries_remaining=max_parse_retries - parse_retries,
+                        retries_remaining=retries_remaining,
                     )
                 history.append(ModelMessage(role="assistant", content="(unusable response)"))
                 history.append(ModelMessage(role="user", content=feedback))
