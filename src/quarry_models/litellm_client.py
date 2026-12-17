@@ -215,17 +215,17 @@ def _apply_streamed_usage_estimate(
         )
     if completion_tokens == 0 and output_text:
         completion_tokens = len(output_text) // CHARS_PER_TOKEN
+    counted = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
     usage = getattr(completion, "usage", None)
     if usage is None:
-        completion.usage = {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": prompt_tokens + completion_tokens,
-        }
+        completion.usage = counted
         return
-    usage.prompt_tokens = prompt_tokens
-    usage.completion_tokens = completion_tokens
-    usage.total_tokens = prompt_tokens + completion_tokens
+    for name, value in counted.items():
+        setattr(usage, name, value)
 
 
 def _count_tokens(counter: Callable[[], Any]) -> int:
