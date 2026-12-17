@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 from importlib import import_module
+from pathlib import Path
 
 from quarry.schemas import DEFAULT_MAX_OUTPUT_TOKENS, ModelPanelEntry
 from quarry_models.types import ModelRequest
@@ -81,3 +82,34 @@ def test_every_default_site_derives_from_the_shared_constant() -> None:
         assert params["max_output_tokens"].default == DEFAULT_MAX_OUTPUT_TOKENS, (
             f"{module_name}.{func_name} keeps an independent output-budget default"
         )
+
+
+def test_snapshot_resolver_carries_the_output_budget(tmp_path: Path) -> None:
+    """Replay re-resolves the role from the frozen panel entry; the budget rides it."""
+    from quarry_replay.resolvers import resolve_hunt_inputs
+    from tests.unit.replay_fixtures import build_repo, build_scan_db, make_arch_doc
+
+    repo = build_repo(tmp_path)
+    entry = ModelPanelEntry(
+        id="snapshot-entry",
+        scan_id="scan-replay-1",
+        role="hunt",
+        provider="litellm",
+        model="model-v1",
+        rate_limit_rpm=60,
+        max_output_tokens=2048,
+    )
+    db_path = build_scan_db(
+        tmp_path / "quarry.db",
+        repo,
+        arch_doc=make_arch_doc("scan-replay-1"),
+        panel_snapshot=[entry],
+    )
+
+    selection = resolve_hunt_inputs(
+        db_path=db_path,
+        scan_id="scan-replay-1",
+        repo_path=str(repo),
+        vuln_class="secrets",
+    )
+    assert selection.panel.role_config.max_output_tokens == 2048
