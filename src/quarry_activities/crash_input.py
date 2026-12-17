@@ -52,7 +52,7 @@ from quarry_tools.target_input_tool import WriteTargetInputTool
 
 #: The prompt template this turn renders (prove role, one input per turn).
 CRASH_INPUT_PROMPT_NAME = "crash_input"
-CRASH_INPUT_PROMPT_VERSION = "1.0.0"
+CRASH_INPUT_PROMPT_VERSION = "1.2.0"
 
 
 class CrashInputTurnResponse(BaseModel):

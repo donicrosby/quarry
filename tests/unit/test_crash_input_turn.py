@@ -28,6 +28,7 @@ from quarry.schemas import (
     VulnerabilityClass,
 )
 from quarry_activities.crash_input import (
+    CRASH_INPUT_PROMPT_VERSION,
     CrashInputTurnResponse,
     crash_input_turn_activity,
     crash_input_turn_impl,
@@ -70,14 +71,14 @@ class _ScriptedClient:
         return type("Resp", (), {"parsed": response_model.model_validate(payload.model_dump())})()
 
 
-def _propose(content: str = "AAAA") -> CrashInputTurnResponse:
+def _propose(content: str = "AAAA", *, encoding: str = "text") -> CrashInputTurnResponse:
     return CrashInputTurnResponse(
         done=False,
         reasoning="overflow the buffer",
         tool_calls=[
             ToolCallRequest(
                 tool="write_target_input",
-                inputs={"encoding": "text", "content": content},
+                inputs={"encoding": encoding, "content": content},
             )
         ],
     )
@@ -121,6 +122,40 @@ def test_a_turn_proposes_one_input_as_an_artifact(tmp_path: Path) -> None:
     ref = ArtifactRef.model_validate(proposed)
     assert store.get_bytes(ref) == b"hello-input"
     assert result["done"] is True
+
+
+def test_a_decode_refusal_reaches_the_next_turn_without_storing_an_input(
+    tmp_path: Path,
+) -> None:
+    client = _ScriptedClient([_propose("0", encoding="hex"), CrashInputTurnResponse(done=True)])
+
+    result = _turn(tmp_path, client)
+
+    assert len(client.requests) == 2
+    feedback = client.requests[1].messages[-1].content
+    assert "Tool 'write_target_input' failed" in feedback
+    assert "odd number" in feedback
+    assert result["stop_reason"] == "final_answer"
+    assert result["input_artifact"] is None
+
+
+def test_the_turn_renders_the_versioned_four_encoding_guidance_and_parts_example(
+    tmp_path: Path,
+) -> None:
+    assert CRASH_INPUT_PROMPT_VERSION == "1.2.0"
+    client = _ScriptedClient([CrashInputTurnResponse(done=True)])
+
+    _turn(tmp_path, client)
+
+    system_prompt = strip_provenance_header(client.requests[0].messages[0].content)[1]
+    assert "encoding `text`" in system_prompt
+    assert "`hex` for short binary" in system_prompt
+    assert "`parts` for anything with repeated runs or binary headers" in system_prompt
+    assert "`base64` only for compatibility" in system_prompt
+    _, output_schema = strip_provenance_header(client.requests[0].messages[1].content)
+    assert '"encoding": "text"|"base64"|"hex"|"parts"' in output_schema
+    assert '"content_parts"' in output_schema
+    assert '"kind":"repeat"' in output_schema
 
 
 def test_done_without_a_proposal_is_recorded_as_done(tmp_path: Path) -> None:
