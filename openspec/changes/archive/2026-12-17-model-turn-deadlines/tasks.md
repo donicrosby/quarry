@@ -304,7 +304,7 @@ that carries its work.
 
 ## 10. Land and archive
 
-- [ ] 10.1 Archive through the CLI on the landing branch:
+- [x] 10.1 Archive through the CLI on the landing branch:
   `validate model-turn-deadlines --strict`, then `archive model-turn-deadlines --yes`
   (clock pinned to UTC), the store gate prints `openspec: OK` after the archive, and
   the `AGENTS.md` model-layer row named in the proposal is applied. Proof: the
