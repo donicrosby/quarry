@@ -1,7 +1,9 @@
 """Tests for LiteLLMModelClient (LiteLLM is mocked — no network, no keys)."""
 
 import json
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -851,3 +853,197 @@ def test_a_provider_error_record_carries_the_output_budget() -> None:
         "provider_error",
     ]
     assert [record.max_output_tokens for record in client.invocations] == [2048, 2048]
+
+
+# ---------------------------------------------------------------------------
+# Streaming deadlines: idle between chunks, total per attempt, abort and close
+# ---------------------------------------------------------------------------
+
+
+class _RecordingStream:
+    """A wrapping iterator that records its close and hands out *chunks*."""
+
+    def __init__(self, chunks: Iterable[Any]) -> None:
+        self.closed = False
+        self._chunks = iter(chunks)
+
+    def __iter__(self) -> Iterator[Any]:
+        return self
+
+    def __next__(self) -> Any:
+        return next(self._chunks)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _StallingStream:
+    """A stream that yields its first chunk, then nothing until it is closed.
+
+    The wait is bounded so an implementation that never closes it fails the test
+    instead of hanging the suite.
+    """
+
+    def __init__(self, release_timeout: float = 5.0) -> None:
+        self.closed = False
+        self._timeout = release_timeout
+        self._started = False
+        self._closed = threading.Event()
+
+    def __iter__(self) -> Iterator[Any]:
+        return self
+
+    def __next__(self) -> Any:
+        if not self._started:
+            self._started = True
+            return _chunk({"role": "assistant", "content": "x"})
+        self._closed.wait(timeout=self._timeout)
+        raise StopIteration
+
+    def close(self) -> None:
+        self.closed = True
+        self._closed.set()
+
+
+class _EndlessStream:
+    """A stream that keeps producing chunks until it is closed (or capped)."""
+
+    def __init__(self, interval: float = 0.01, max_chunks: int = 1000) -> None:
+        self.closed = False
+        self._interval = interval
+        self._max_chunks = max_chunks
+        self._yielded = 0
+        self._closed = threading.Event()
+
+    def __iter__(self) -> Iterator[Any]:
+        return self
+
+    def __next__(self) -> Any:
+        if self._closed.wait(timeout=self._interval) or self._yielded >= self._max_chunks:
+            raise StopIteration
+        self._yielded += 1
+        return _chunk({"role": "assistant", "content": "x"})
+
+    def close(self) -> None:
+        self.closed = True
+        self._closed.set()
+
+
+class _LateFirstChunkStream:
+    """A buffering provider: the first chunk arrives after *delay* seconds."""
+
+    def __init__(self, delay: float, rest: Iterable[Any]) -> None:
+        self.closed = False
+        self._delay = delay
+        self._rest = iter(rest)
+        self._first = True
+
+    def __iter__(self) -> Iterator[Any]:
+        return self
+
+    def __next__(self) -> Any:
+        if self._first:
+            self._first = False
+            time.sleep(self._delay)
+        return next(self._rest)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _StreamFactory:
+    """A counted ``litellm.completion`` stand-in that builds a fresh stream per call."""
+
+    def __init__(self, make: Callable[[], Any]) -> None:
+        self._make = make
+        self.calls: list[dict[str, Any]] = []
+        self.streams: list[Any] = []
+
+    def __call__(self, **kwargs: Any) -> Any:
+        self.calls.append(dict(kwargs))
+        stream = self._make()
+        self.streams.append(stream)
+        return stream
+
+
+def _timed_request(*, total: int, idle: int) -> ModelRequest:
+    """The shared request carrying both resolved deadlines."""
+    return _request().model_copy(
+        update={"timeout_seconds": total, "stream_idle_timeout_seconds": idle}
+    )
+
+
+def test_a_stream_finishing_inside_both_deadlines_returns_and_closes() -> None:
+    """A stream that keeps producing and finishes returns normally, closed."""
+    content = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
+    stream = _RecordingStream(_fake_stream(content, {"prompt_tokens": 7, "completion_tokens": 3}))
+    with patch("litellm.completion", return_value=stream):
+        response = LiteLLMModelClient().complete_structured(
+            _timed_request(total=30, idle=30), HuntOutput
+        )
+
+    assert response.parsed.title == "Secret"
+    assert stream.closed
+
+
+def test_idle_silence_aborts_the_stream_and_closes_it() -> None:
+    """Silence past the idle deadline aborts, closes, and fails as a timeout."""
+    factory = _StreamFactory(_StallingStream)
+    with (
+        patch("litellm.completion", factory),
+        pytest.raises(litellm.exceptions.Timeout) as caught,
+    ):
+        LiteLLMModelClient().complete_structured(_timed_request(total=60, idle=1), HuntOutput)
+
+    assert "idle" in str(caught.value)
+    # The deadline failure entered the timeout policy: one retry at doubled total.
+    assert [call["timeout"] for call in factory.calls] == [60, 120]
+    assert len(factory.streams) == 2
+    assert all(stream.closed for stream in factory.streams)
+    # The reader joined: no stream reader is left blocked after the abort.
+    assert not any(
+        thread.name == "model-stream-reader" and thread.is_alive()
+        for thread in threading.enumerate()
+    )
+
+
+def test_a_producing_stream_aborts_at_the_total_deadline() -> None:
+    """A stream still producing at the total deadline is aborted and closed."""
+    factory = _StreamFactory(_EndlessStream)
+    with (
+        patch("litellm.completion", factory),
+        pytest.raises(litellm.exceptions.Timeout) as caught,
+    ):
+        LiteLLMModelClient().complete_structured(_timed_request(total=1, idle=60), HuntOutput)
+
+    assert "total" in str(caught.value)
+    assert [call["timeout"] for call in factory.calls] == [1, 2]
+    assert all(stream.closed for stream in factory.streams)
+
+
+def test_time_to_first_chunk_is_bounded_by_the_total_deadline_only() -> None:
+    """Before the first chunk, a pause longer than the idle deadline does not fire it."""
+    content = json.dumps({"title": "Secret", "hypothesis": "hardcoded"})
+    rest = _fake_stream(content, {"prompt_tokens": 4, "completion_tokens": 2})
+    stream = _LateFirstChunkStream(1.5, rest)
+    with patch("litellm.completion", return_value=stream):
+        response = LiteLLMModelClient().complete_structured(
+            _timed_request(total=30, idle=1), HuntOutput
+        )
+
+    assert response.parsed.title == "Secret"
+    assert stream.closed
+
+
+def test_the_retry_attempt_keeps_the_idle_deadline() -> None:
+    """The doubled retry keeps the resolved idle deadline, so its silence still aborts."""
+    factory = _StreamFactory(_StallingStream)
+    with (
+        patch("litellm.completion", factory),
+        pytest.raises(litellm.exceptions.Timeout) as caught,
+    ):
+        LiteLLMModelClient().complete_structured(_timed_request(total=60, idle=2), HuntOutput)
+
+    assert "idle" in str(caught.value)
+    assert [call["timeout"] for call in factory.calls] == [60, 120]
+    assert len(factory.streams) == 2

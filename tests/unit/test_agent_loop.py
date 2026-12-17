@@ -6,6 +6,7 @@ Written RED first — these fail until quarry_models/loop.py is created.
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -839,6 +840,77 @@ def test_two_timeouts_burn_one_iteration_with_corrective_feedback(tmp_path: Path
     assert result.iterations_used == 2
     assert len(calls) == 3
     assert [call["timeout"] for call in calls] == [600, 1200, 600]
+    feedback = calls[2]["messages"][-1]["content"]
+    assert "provider or network error" in feedback
+
+
+class _StallingStream:
+    """A streamed completion that yields one chunk, then nothing until it is closed.
+
+    The wait is bounded so an implementation that never closes the stream fails
+    the test instead of hanging the suite.
+    """
+
+    def __init__(self) -> None:
+        self.closed = False
+        self._started = False
+        self._closed = threading.Event()
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __next__(self) -> Any:
+        if not self._started:
+            self._started = True
+            return {
+                "id": "chunk-1",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "anthropic/claude-opus-4-8",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": "x"},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+        self._closed.wait(timeout=5.0)
+        raise StopIteration
+
+    def close(self) -> None:
+        self.closed = True
+        self._closed.set()
+
+
+def test_an_idle_deadline_burns_the_iteration_after_the_doubled_retry(tmp_path: Path) -> None:
+    """A stalled stream times out on both attempts; the next turn carries the feedback."""
+    first = _StallingStream()
+    second = _StallingStream()
+    fake, calls = _scripted_litellm(
+        [first, second, _completion_payload({"result": "done", "tool_calls": []})]
+    )
+    with patch("litellm.completion", fake):
+        result = run_agent_loop(
+            client=LiteLLMModelClient(),
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            budget_spec=BudgetSpec(max_cost_usd=10.0),
+            response_model=_DummyAnswer,
+            max_iterations=3,
+            turn_timeout_seconds=600,
+            stream_idle_timeout_seconds=1,
+        )
+
+    assert result.stop_reason == "final_answer"
+    # The deadline failure retried once at the doubled total, then burned the turn.
+    assert result.iterations_used == 2
+    assert [call["timeout"] for call in calls] == [600, 1200, 600]
+    assert first.closed is True
+    assert second.closed is True
     feedback = calls[2]["messages"][-1]["content"]
     assert "provider or network error" in feedback
 

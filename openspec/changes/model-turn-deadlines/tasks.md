@@ -189,13 +189,25 @@ that carries its work.
 
 ## 7. Build: the two deadlines and the abort
 
-- [ ] 7.1 Write the failing tests: a stream completing within both deadlines
+- [x] 7.1 Write the failing tests: a stream completing within both deadlines
   returns normally and closes; a mid-stream silence past the idle deadline aborts,
   closes (the fake's close recorded) and fails as a timeout; a stream still
   producing at the total deadline aborts, closes and fails as a timeout; before the
   first chunk only the total deadline bounds the wait; a deadline failure retries
-  once at the doubled total then burns the iteration. Proof: the tests fail on the
-  pre-change tree for the stated reasons.
+  once at the doubled total then burns the iteration. Proof: the red run on the
+  pre-change tree failed for the stated reasons — the stalled and the producing
+  streams never timed out, so the client drained them to a `ValueError`
+  ("streamed completion yielded no chunks") instead of failing as a timeout, and
+  the loop test burned three iterations with no doubled retry (all attempts at the
+  base 600 s). The cases are
+  `test_a_stream_finishing_inside_both_deadlines_returns_and_closes`,
+  `test_idle_silence_aborts_the_stream_and_closes_it`,
+  `test_a_producing_stream_aborts_at_the_total_deadline`,
+  `test_time_to_first_chunk_is_bounded_by_the_total_deadline_only` and
+  `test_the_retry_attempt_keeps_the_idle_deadline` in
+  `tests/unit/test_litellm_client.py`, and
+  `test_an_idle_deadline_burns_the_iteration_after_the_doubled_retry` in
+  `tests/unit/test_agent_loop.py`.
 - [ ] 7.2 Implement the reader-thread/queue deadline watcher (idle between chunks
   after the first, total over the attempt), abort-and-close on either deadline, and
   the timeout raising that enters the retry policy; the retry attempt doubles the
