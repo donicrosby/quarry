@@ -220,6 +220,39 @@ def test_legacy_client_budget_cut_counts_turn_cost_once(tmp_path: Any) -> None:
     assert result.stop_reason == "budget_exceeded"
 
 
+# F1: a guard exit is still an exit — the current call's cost lands before the
+# guard runs, so the budget cap sees the billed turn exactly once.
+class _WrongShape(BaseModel):
+    unexpected: str = "x"
+
+
+class _LegacySchemaMismatchClient:
+    """A legacy client whose parsed reply is not the requested model."""
+
+    def __init__(self) -> None:
+        self._inner = MockModelClient(default=_WrongShape())
+
+    def complete_structured(self, request: ModelRequest, response_model: type[Any]) -> Any:
+        return self._inner.complete_structured(request, _WrongShape)
+
+
+def test_legacy_client_guard_exit_counts_turn_cost_once(tmp_path: Any) -> None:
+    result = run_agent_loop(
+        client=_LegacySchemaMismatchClient(),
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="sys",
+        initial_user_message="analyze",
+        runner=ToolRunner(repo_root=tmp_path, role="recon", registry=BUILTIN_REGISTRY),
+        response_model=_DummyAnswer,
+        max_iterations=2,
+        cost_per_iteration=0.5,
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+    )
+    assert result.stop_reason == "guard_triggered"
+    assert result.total_cost == 0.5, f"guard exit dropped the turn cost: {result.total_cost} != 0.5"
+
+
 def test_provider_error_cost_halt_in_generic_branch(tmp_path: Any) -> None:
     client = _PricedCrashClient(0.05)
     result = run_agent_loop(
