@@ -422,6 +422,34 @@ def _render_schema_repair_feedback(
         )
 
 
+def _render_empty_content_feedback(
+    retries_remaining: int,
+) -> str:
+    """Render the empty-content repair feedback from the registry template.
+
+    All prompt text lives in the .j2 file (ADR-019). This function only passes
+    variables to the template renderer.
+    """
+    registry = get_registry()
+    try:
+        prompt = build_prompt(
+            registry=registry,
+            role="_feedback",
+            name="empty_content",
+            version="1.0.0",
+            variables={"retries_remaining": retries_remaining},
+        )
+        # The feedback template has only a developer part, which lands in messages[1].
+        feedback_text = prompt.messages[1].content if len(prompt.messages) > 1 else ""
+        return feedback_text
+    except Exception:
+        # Fallback — should only happen if the template is missing; never inline text.
+        return (
+            f"Your previous response was empty. Return only a valid JSON object "
+            f"in the message content. Retries remaining: {retries_remaining}."
+        )
+
+
 def run_agent_loop(
     *,
     client: Any,
@@ -707,14 +735,27 @@ def run_agent_loop(
                         )
                     )
                 parse_retries += 1
-                _log.warning(
-                    "[%s turn=%d] schema/parse failure (retry %d/%d): %s",
-                    agent_kind,
-                    iteration,
-                    parse_retries,
-                    max_parse_retries,
-                    exc,
-                )
+                # Render repair feedback from the registry template (ADR-019). An
+                # empty reply is its own case: it gets the empty-content feedback
+                # and a warning naming it, on the same bounded counter.
+                if isinstance(exc, EmptyModelContentError):
+                    _log.warning(
+                        "[%s turn=%d] empty-content repair (retry %d/%d): %s",
+                        agent_kind,
+                        iteration,
+                        parse_retries,
+                        max_parse_retries,
+                        exc,
+                    )
+                else:
+                    _log.warning(
+                        "[%s turn=%d] schema/parse failure (retry %d/%d): %s",
+                        agent_kind,
+                        iteration,
+                        parse_retries,
+                        max_parse_retries,
+                        exc,
+                    )
                 if parse_retries > max_parse_retries:
                     # Exhausted parse retries — halt cleanly.
                     steps.append(
@@ -736,11 +777,15 @@ def run_agent_loop(
                             unauthorized_tool_denials=list(unauthorized_denials),
                         )
                     )
-                # Render repair feedback from the registry template (ADR-019).
-                feedback = _render_schema_repair_feedback(
-                    error_detail=str(exc),
-                    retries_remaining=max_parse_retries - parse_retries,
-                )
+                if isinstance(exc, EmptyModelContentError):
+                    feedback = _render_empty_content_feedback(
+                        retries_remaining=max_parse_retries - parse_retries,
+                    )
+                else:
+                    feedback = _render_schema_repair_feedback(
+                        error_detail=str(exc),
+                        retries_remaining=max_parse_retries - parse_retries,
+                    )
                 history.append(ModelMessage(role="assistant", content="(unusable response)"))
                 history.append(ModelMessage(role="user", content=feedback))
                 continue  # re-prompt this turn (does NOT advance iteration)

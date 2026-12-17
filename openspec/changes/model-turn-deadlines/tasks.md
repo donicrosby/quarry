@@ -251,11 +251,19 @@ that carries its work.
   `test_null_content_raises_empty_content_after_recording` and
   `test_an_empty_reply_cut_at_the_budget_is_truncated_and_empty` in
   `tests/unit/test_litellm_client.py`.
-- [ ] 8.2 Implement `EmptyModelContentError` in `quarry_models/types.py`, the
+- [x] 8.2 Implement `EmptyModelContentError` in `quarry_models/types.py`, the
   client raising it after recording when the content is `None`, empty or
   whitespace-only, the loop's `(ValidationError, EmptyModelContentError)` catch in
   the bounded parse-retry branch, and the `_feedback/empty_content.1.0.0.j2`
-  template with its renderer branch. Proof: 8.1's tests pass.
+  template with its renderer branch. Proof: 8.1's tests pass — the client writes the
+  invocation record first and then raises `EmptyModelContentError` for empty,
+  whitespace-only and null content (`_content` returns an empty string for a null
+  message content instead of failing before the record), an empty reply cut at the
+  output budget records `truncated` and raises the empty class, and the loop renders
+  the empty-content template on the re-prompt while non-empty malformed output keeps
+  the schema-repair template; the four loop cases and four client cases are green in
+  `tests/unit/test_agent_loop.py` and `tests/unit/test_litellm_client.py`.
+  `ruff check`, `ruff format --check` and `pyright` are clean on the tip.
 - [ ] 8.3 Fix the repair warning's attempt label: the counter increments before the
   log today, so the exhausting failure prints `max+1/max`. Make the warning label the
   attempt `n/max_parse_retries` with `n` starting at 1 and never exceeding

@@ -54,6 +54,10 @@ TRANSIENT_EXCEPTIONS: tuple[type[Exception], ...] = (
     InternalServerError,
 )
 
+# Message carried by EmptyModelContentError: an HTTP-200 reply that carried no
+# message content at all. The loop names this class on its repair warning.
+_EMPTY_CONTENT_DETAIL = "the provider returned no message content in a completed response"
+
 
 def backoff_delays(
     *,
@@ -546,10 +550,17 @@ class LiteLLMModelClient:
             parsed = parse_model_json(extract_json(content), response_model)
         except Exception:
             invocation.outcome = _response_outcome(content, finish_reason)
+            # An empty reply is not a schema mismatch: raise it as its own
+            # repair case, after the invocation record above (the spend stays
+            # visible). Non-empty output keeps the parse/validation failure.
+            if not content.strip():
+                raise EmptyModelContentError(_EMPTY_CONTENT_DETAIL) from None
             raise
         invocation.outcome = _classify_parse_outcome(content, finish_reason, parsed)
         if invocation.outcome != "parsed":
-            msg = "completion content is empty or truncated"
+            if not content.strip():
+                raise EmptyModelContentError(_EMPTY_CONTENT_DETAIL)
+            msg = "completion content was cut at the output budget before it parsed"
             raise EmptyModelContentError(msg)
         return ModelResponse(
             parsed=parsed,
@@ -756,6 +767,10 @@ def extract_json(text: str) -> str:
 
 def _content(completion: Any) -> str:
     content = completion.choices[0].message.content
+    if content is None:
+        # No message content at all (a reasoning-only or empty reply): the call
+        # is still recorded below, then raised as the empty-content repair case.
+        return ""
     if not isinstance(content, str):
         msg = "LiteLLM completion returned no text content"
         raise ValueError(msg)
