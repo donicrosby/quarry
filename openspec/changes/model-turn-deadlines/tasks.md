@@ -226,14 +226,31 @@ that carries its work.
 
 ## 8. Build: the empty-content repair case
 
-- [ ] 8.1 Write the failing tests: an empty first answer followed by a valid one —
+- [x] 8.1 Write the failing tests: an empty first answer followed by a valid one —
   exactly one repair re-prompt, no iteration advance, the feedback rendered from the
   empty-content template naming the empty reply; persistent empty content — exactly
   `max_parse_retries` re-prompts then `schema_rejected` (the bound unchanged); an
   empty reply with `finish_reason=length` — the record's outcome is `truncated` and
   the feedback still names the empty reply; non-empty malformed output keeps the
-  generic schema-repair feedback. Proof: the tests fail on the pre-change tree for
-  the stated reasons.
+  generic schema-repair feedback. Proof: the red run on the pre-change tree failed
+  for the stated reasons — the empty-content template did not exist (the registry
+  raised `TemplateNotFoundError` while the loop answered an empty reply with the
+  generic schema-repair text and a `retry 1/2` … `retry 3/2` label), and the client
+  raised the parse `ValidationError` (`Invalid JSON: EOF while parsing a value at
+  line 1 column 0`, `input_value=''`) for empty content instead of the empty-content
+  class, with a null content raising `ValueError: LiteLLM completion returned no
+  text content` before any record was written. The cases are
+  `test_an_empty_first_answer_repairs_once_with_the_empty_content_feedback`,
+  `test_persistent_empty_content_keeps_the_parse_retry_bound`,
+  `test_a_truncated_empty_reply_still_gets_the_empty_reply_feedback`,
+  `test_non_empty_malformed_output_keeps_the_generic_schema_repair_feedback` and
+  `test_the_repair_warning_labels_attempts_within_the_bound` in
+  `tests/unit/test_agent_loop.py`, and
+  `test_empty_content_records_usage_and_cost_before_raising`,
+  `test_whitespace_only_content_raises_empty_content_after_recording`,
+  `test_null_content_raises_empty_content_after_recording` and
+  `test_an_empty_reply_cut_at_the_budget_is_truncated_and_empty` in
+  `tests/unit/test_litellm_client.py`.
 - [ ] 8.2 Implement `EmptyModelContentError` in `quarry_models/types.py`, the
   client raising it after recording when the content is `None`, empty or
   whitespace-only, the loop's `(ValidationError, EmptyModelContentError)` catch in

@@ -6,12 +6,14 @@ Written RED first — these fail until quarry_models/loop.py is created.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import litellm
+import pytest
 from pydantic import BaseModel
 
 from quarry.schemas import AgentStep, ModelInvocation, utc_now
@@ -437,6 +439,227 @@ def test_parse_failure_exhausts_retries_and_halts(tmp_path: Path) -> None:
     assert result.final_answer is None
     # 3 calls: initial attempt + 2 retries (max_parse_retries=2), all in iteration 1.
     assert client.calls == 3
+
+
+# ---------------------------------------------------------------------------
+# Empty-content repair — an empty reply is repaired as itself
+# ---------------------------------------------------------------------------
+
+
+def _render_feedback(name: str, variables: dict[str, Any]) -> str:
+    """Render a _feedback template through the same registry the loop reads."""
+    from quarry_prompts import get_registry
+    from quarry_prompts.build_prompt import build_prompt
+
+    prompt = build_prompt(
+        registry=get_registry(),
+        role="_feedback",
+        name=name,
+        version="1.0.0",
+        variables=variables,
+    )
+    return prompt.messages[1].content
+
+
+def _answer(response_model: type[Any]) -> Any:
+    return type(
+        "Resp",
+        (),
+        {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+    )()
+
+
+class _AlwaysEmpty:
+    """Every reply carries no content."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.feedbacks: list[str] = []
+
+    def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+        self.calls += 1
+        self.feedbacks.append(request.messages[-1].content)
+        raise EmptyModelContentError("the provider returned an empty reply")
+
+
+def test_an_empty_first_answer_repairs_once_with_the_empty_content_feedback(
+    tmp_path: Path,
+) -> None:
+    """One empty reply is repaired once, in place, as an empty reply."""
+
+    class _EmptyThenAnswer(_AlwaysEmpty):
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                raise EmptyModelContentError("the provider returned an empty reply")
+            self.feedbacks.append(request.messages[-1].content)
+            return _answer(response_model)
+
+    client = _EmptyThenAnswer()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="recon",
+        agent_kind="subsystem",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.calls == 2  # the empty reply plus exactly one repair re-prompt
+    assert result.iterations_used == 1  # the repair does not advance the counter
+    assert client.feedbacks == [_render_feedback("empty_content", {"retries_remaining": 1})]
+
+
+def test_persistent_empty_content_keeps_the_parse_retry_bound(tmp_path: Path) -> None:
+    """Empty content adds no retries: max_parse_retries re-prompts, then halt."""
+    client = _AlwaysEmpty()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=10,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "schema_rejected"
+    assert client.calls == 3  # the initial call plus exactly 2 repair re-prompts
+    assert result.iterations_used == 1
+
+
+def test_a_truncated_empty_reply_still_gets_the_empty_reply_feedback(tmp_path: Path) -> None:
+    """An empty reply cut at the budget is marked truncated and repaired as empty."""
+
+    class _TruncatedEmptyThenAnswer(_AlwaysEmpty):
+        def __init__(self) -> None:
+            super().__init__()
+            self.invocations: list[Any] = []
+
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                self.invocations.append(
+                    ModelInvocation(
+                        id="inv-truncated-empty",
+                        scan_id="scan-1",
+                        workspace_id="local",
+                        task_name="hunt-loop",
+                        role="hunt",
+                        provider="mock",
+                        model="mock",
+                        estimated_cost=0.0,
+                        created_at=utc_now(),
+                        outcome="truncated",
+                        finish_reason="length",
+                    )
+                )
+                raise EmptyModelContentError("the provider returned an empty reply")
+            self.feedbacks.append(request.messages[-1].content)
+            return _answer(response_model)
+
+    client = _TruncatedEmptyThenAnswer()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.invocations[0].outcome == "truncated"
+    assert client.feedbacks == [_render_feedback("empty_content", {"retries_remaining": 1})]
+
+
+def test_non_empty_malformed_output_keeps_the_generic_schema_repair_feedback(
+    tmp_path: Path,
+) -> None:
+    """Non-empty unparseable output is repaired with the schema-repair text."""
+
+    class _MalformedThenAnswer:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.error_detail = ""
+            self.feedbacks: list[str] = []
+
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                try:
+                    response_model.model_validate_json("{ this is not valid json")
+                except Exception as exc:
+                    self.error_detail = str(exc)
+                    raise
+            self.feedbacks.append(request.messages[-1].content)
+            return _answer(response_model)
+
+    client = _MalformedThenAnswer()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.feedbacks == [
+        _render_feedback(
+            "schema_repair",
+            {"error_detail": client.error_detail, "retries_remaining": 1},
+        )
+    ]
+
+
+def test_the_repair_warning_labels_attempts_within_the_bound(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Persistent empty content logs attempts 1/max..max/max, never max+1/max."""
+    client = _AlwaysEmpty()
+    with caplog.at_level(logging.WARNING, logger="quarry_models.loop"):
+        result = run_agent_loop(
+            client=client,  # type: ignore[arg-type]
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            budget_spec=BudgetSpec(max_cost_usd=10.0),
+            response_model=_DummyAnswer,
+            max_iterations=10,
+            max_parse_retries=2,
+        )
+
+    assert result.stop_reason == "schema_rejected"
+    repairs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "quarry_models.loop" and record.levelno == logging.WARNING
+    ]
+    assert len(repairs) == 2
+    assert "empty" in repairs[0]
+    assert "1/2" in repairs[0]
+    assert "2/2" in repairs[1]
+    assert all("3/2" not in line for line in repairs)
 
 
 def test_tool_security_error_is_fed_back_not_fatal(tmp_path: Path) -> None:

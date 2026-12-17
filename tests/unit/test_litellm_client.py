@@ -15,7 +15,7 @@ from pydantic import BaseModel, ValidationError
 from quarry.schemas import DEFAULT_MAX_OUTPUT_TOKENS
 from quarry_models.client import normalize_usage
 from quarry_models.litellm_client import LiteLLMModelClient
-from quarry_models.types import ModelMessage, ModelRequest
+from quarry_models.types import EmptyModelContentError, ModelMessage, ModelRequest
 
 
 class HuntOutput(BaseModel):
@@ -155,7 +155,7 @@ def test_normalize_usage_anthropic_shape() -> None:
 
 
 def _completion_from_stream(
-    content: str,
+    content: str | None,
     *,
     finish_reason: str,
     usage: dict[str, Any] | None = None,
@@ -193,7 +193,7 @@ def test_empty_content_records_usage_and_cost_before_raising() -> None:
     with (
         patch("litellm.completion", return_value=_stream("", usage)),
         patch("litellm.stream_chunk_builder", return_value=completion),
-        pytest.raises(ValueError),
+        pytest.raises(EmptyModelContentError),
     ):
         client.complete_structured(_request(), HuntOutput)
 
@@ -204,6 +204,67 @@ def test_empty_content_records_usage_and_cost_before_raising() -> None:
     assert invocation.estimated_cost == 0.0123
     assert invocation.outcome == "empty_content"
     assert invocation.finish_reason == "stop"
+
+
+def test_whitespace_only_content_raises_empty_content_after_recording() -> None:
+    """Whitespace carries no message content: recorded, then the empty-content raise."""
+    usage = {"prompt_tokens": 60, "completion_tokens": 3}
+    completion = _completion_from_stream(
+        " \n\t ", finish_reason="stop", usage=usage, response_cost=0.0021
+    )
+    client = LiteLLMModelClient()
+
+    with (
+        patch("litellm.completion", return_value=_stream(" \n\t ", usage)),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        pytest.raises(EmptyModelContentError),
+    ):
+        client.complete_structured(_request(), HuntOutput)
+
+    assert len(client.invocations) == 1
+    assert client.invocations[0].outcome == "empty_content"
+    assert client.invocations[0].estimated_cost == 0.0021
+
+
+def test_null_content_raises_empty_content_after_recording() -> None:
+    """A null message content is an empty reply, recorded before it is raised."""
+    usage = {"prompt_tokens": 70, "completion_tokens": 5}
+    completion = _completion_from_stream(
+        None, finish_reason="stop", usage=usage, response_cost=0.003
+    )
+    client = LiteLLMModelClient()
+
+    with (
+        patch("litellm.completion", return_value=_stream("", usage)),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        pytest.raises(EmptyModelContentError),
+    ):
+        client.complete_structured(_request(), HuntOutput)
+
+    assert len(client.invocations) == 1
+    assert client.invocations[0].outcome == "empty_content"
+    assert client.invocations[0].estimated_cost == 0.003
+
+
+def test_an_empty_reply_cut_at_the_budget_is_truncated_and_empty() -> None:
+    """An empty reply with finish_reason=length is marked truncated, raised as empty."""
+    usage = {"prompt_tokens": 100, "completion_tokens": 8192}
+    completion = _completion_from_stream(
+        "", finish_reason="length", usage=usage, response_cost=0.05
+    )
+    client = LiteLLMModelClient()
+
+    with (
+        patch("litellm.completion", return_value=_stream("", usage, "length")),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        pytest.raises(EmptyModelContentError),
+    ):
+        client.complete_structured(_request(), HuntOutput)
+
+    assert len(client.invocations) == 1
+    assert client.invocations[0].outcome == "truncated"
+    assert client.invocations[0].finish_reason == "length"
+    assert client.invocations[0].estimated_cost == 0.05
 
 
 def test_streamed_parse_failure_records_usage_and_cost() -> None:
