@@ -208,10 +208,17 @@ that carries its work.
   `tests/unit/test_litellm_client.py`, and
   `test_an_idle_deadline_burns_the_iteration_after_the_doubled_retry` in
   `tests/unit/test_agent_loop.py`.
-- [ ] 7.2 Implement the reader-thread/queue deadline watcher (idle between chunks
+- [x] 7.2 Implement the reader-thread/queue deadline watcher (idle between chunks
   after the first, total over the attempt), abort-and-close on either deadline, and
   the timeout raising that enters the retry policy; the retry attempt doubles the
-  total and keeps the idle. Proof: 7.1's tests pass.
+  total and keeps the idle. Proof: 7.1's tests pass — the six client cases and the
+  loop case green (`tests/unit/test_litellm_client.py` and
+  `tests/unit/test_agent_loop.py`: 75 passed, serial), the stalled stream resetting
+  the idle deadline on its first chunk and aborting 1 s later, the producing stream
+  aborting at the total while chunks kept arriving, time-to-first-token untouched
+  by the idle deadline, and both deadline paths taking exactly two attempts at the
+  base and doubled totals before the turn burns. `ruff check`, `ruff format
+  --check` and `pyright` are clean on the tip.
 - [ ] 7.3 Whole-suite proof on the group's tip: all of `tests/unit` and
   `tests/golden` (`-n 4`), then all of `tests/integration` serially (`-n 0`), counts
   recorded; `pre-commit run --all-files` passes; the publication scan over the

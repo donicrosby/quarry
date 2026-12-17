@@ -9,11 +9,13 @@ synchronous (`litellm.completion`) to match Quarry's sync-activity rule, run at
 from __future__ import annotations
 
 import logging
+import queue
 import random
 import re
+import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import litellm
 from litellm.exceptions import (
@@ -225,17 +227,96 @@ def _count_tokens(counter: Callable[[], Any]) -> int:
     return value if isinstance(value, int) and value > 0 else 0
 
 
-def _collect_stream(stream: Any, chunks: list[Any]) -> None:
-    """Drain a provider stream into *chunks*, closing it on every path.
+# Longest the dispatch thread waits for a reader to unwind after a deadline fired
+# and the stream was closed. The reader is a daemon, so a provider read that never
+# returns outlives the turn but never the process.
+_STREAM_READER_JOIN_GRACE_SECONDS = 1.0
 
-    Chunks arrive by reference so a provider failure mid-stream still leaves
-    the partial text for the provider-error record's estimate.
+
+def _raise_stream_deadline(deadline: str, seconds: float, *, model: str, provider: str) -> NoReturn:
+    """Fail the turn as a provider timeout, naming which deadline fired."""
+    msg = f"stream {deadline} deadline of {seconds:g}s fired"
+    raise Timeout(msg, model=model, llm_provider=provider)
+
+
+def _collect_stream(
+    stream: Any,
+    chunks: list[Any],
+    *,
+    idle_timeout_seconds: float,
+    total_deadline: float,
+    total_timeout_seconds: float,
+    model: str,
+    provider: str,
+) -> None:
+    """Drain a provider stream into *chunks* under the turn's two deadlines.
+
+    A provider stream is a synchronous iterator whose ``next()`` blocks for as long
+    as the provider stays silent, so a same-thread poll cannot enforce a deadline.
+    A daemon reader thread iterates the stream into a queue instead and this thread
+    waits on that queue: the total deadline bounds the whole attempt, and the idle
+    deadline bounds the silence between chunks once the first chunk has arrived —
+    every chunk resets it, and time-to-first-token is bounded by the total deadline
+    alone. When either fires, the stream is closed (which releases the reader), the
+    reader is joined with a bounded grace, and ``litellm.Timeout`` names the
+    deadline that fired, so the failure enters the client's timeout policy exactly
+    like a provider timeout.
+
+    Chunks arrive by reference so a provider failure mid-stream still leaves the
+    partial text for the provider-error record's estimate.
     """
+    pending: queue.Queue[Any] = queue.Queue()
+    finished = object()
+    failure: list[BaseException] = []
+
+    def _read() -> None:
+        try:
+            for chunk in stream:
+                pending.put(chunk)
+        except BaseException as exc:
+            failure.append(exc)
+        finally:
+            pending.put(finished)
+
+    reader = threading.Thread(target=_read, name="model-stream-reader", daemon=True)
+    idle_deadline: float | None = None
+    reader.start()
     try:
-        for chunk in stream:
-            chunks.append(chunk)
+        while True:
+            now = time.monotonic()
+            wait_until = (
+                total_deadline if idle_deadline is None else min(total_deadline, idle_deadline)
+            )
+            remaining = wait_until - now
+            if remaining <= 0:
+                if idle_deadline is not None and now >= idle_deadline:
+                    _raise_stream_deadline(
+                        "idle", idle_timeout_seconds, model=model, provider=provider
+                    )
+                _raise_stream_deadline(
+                    "total", total_timeout_seconds, model=model, provider=provider
+                )
+            try:
+                item = pending.get(timeout=remaining)
+            except queue.Empty:
+                now = time.monotonic()
+                if idle_deadline is not None and now >= idle_deadline:
+                    _raise_stream_deadline(
+                        "idle", idle_timeout_seconds, model=model, provider=provider
+                    )
+                _raise_stream_deadline(
+                    "total", total_timeout_seconds, model=model, provider=provider
+                )
+            if item is finished:
+                if failure:
+                    raise failure[0]
+                return
+            chunks.append(item)
+            idle_deadline = time.monotonic() + idle_timeout_seconds
     finally:
         _close_stream(stream)
+        if reader.is_alive():
+            reader.join(timeout=_STREAM_READER_JOIN_GRACE_SECONDS)
 
 
 def _close_stream(stream: Any) -> None:
@@ -336,6 +417,8 @@ class LiteLLMModelClient:
             }
             if with_response_format:
                 params["response_format"] = _response_format
+            # The total deadline bounds the whole attempt, stream creation included.
+            attempt_deadline = time.monotonic() + timeout_seconds
             try:
                 stream = retry_completion(
                     lambda: litellm.completion(**params),
@@ -372,7 +455,15 @@ class LiteLLMModelClient:
 
             chunks: list[Any] = []
             try:
-                _collect_stream(stream, chunks)
+                _collect_stream(
+                    stream,
+                    chunks,
+                    idle_timeout_seconds=request.stream_idle_timeout_seconds,
+                    total_deadline=attempt_deadline,
+                    total_timeout_seconds=timeout_seconds,
+                    model=model,
+                    provider=provider,
+                )
             except Exception:
                 self.invocations.append(
                     _build_provider_error_invocation(
