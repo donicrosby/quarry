@@ -4,7 +4,6 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -80,25 +79,16 @@ def _fake_stream(
     return chunks
 
 
-def _fake_completion(
-    content: str,
-    usage: dict[str, Any],
-    hidden_params: dict[str, Any] | None = None,
-    reasoning: str | None = None,
-) -> SimpleNamespace:
-    message = SimpleNamespace(content=content, reasoning_content=reasoning)
-    choice = SimpleNamespace(message=message, finish_reason="stop")
-    ns = SimpleNamespace(choices=[choice], usage=usage)
-    if hidden_params is not None:
-        ns._hidden_params = hidden_params
-    return ns
-
-
 def test_parses_provider_reasoning_channel() -> None:
     """The response's ``reasoning_content`` channel fills ``ModelResponse.reasoning_text``."""
     content = json.dumps({"title": "x", "hypothesis": "y"})
-    completion = _fake_completion(content, {}, reasoning="Let me weigh the sinks")
-    with patch("litellm.completion", return_value=completion):
+    chunks = [
+        _chunk(
+            {"role": "assistant", "content": content, "reasoning_content": "Let me weigh the sinks"}
+        ),
+        _chunk({}, finish_reason="stop"),
+    ]
+    with patch("litellm.completion", return_value=chunks):
         response = LiteLLMModelClient().complete_structured(_request(), HuntOutput)
 
     assert response.reasoning_text == "Let me weigh the sinks"
@@ -106,7 +96,7 @@ def test_parses_provider_reasoning_channel() -> None:
 
 def test_absent_reasoning_channel_leaves_field_absent() -> None:
     content = json.dumps({"title": "x", "hypothesis": "y"})
-    with patch("litellm.completion", return_value=_fake_completion(content, {})):
+    with patch("litellm.completion", return_value=_fake_stream(content)):
         response = LiteLLMModelClient().complete_structured(_request(), HuntOutput)
 
     assert response.reasoning_text is None
