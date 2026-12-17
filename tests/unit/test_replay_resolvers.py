@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from quarry.schemas import FindingStatus, Provider, VulnerabilityClass
+from quarry.schemas import (
+    FindingStatus,
+    ModelPanelEntry,
+    Provider,
+    VulnerabilityClass,
+)
 from tests.unit.replay_fixtures import (
     DEFAULT_KB_KEY,
     build_repo,
@@ -23,6 +28,39 @@ from tests.unit.replay_fixtures import (
     write_kb_artifacts,
     write_ledger_artifact,
 )
+
+
+def test_snapshot_resolver_preserves_both_deadline_overrides(tmp_path: Path) -> None:
+    from quarry_replay.resolvers import resolve_hunt_inputs
+
+    repo = build_repo(tmp_path)
+    entry = ModelPanelEntry(
+        id="snapshot-entry",
+        scan_id="scan-replay-1",
+        role="hunt",
+        provider="litellm",
+        model="model-v1",
+        rate_limit_rpm=60,
+        turn_timeout_seconds=600,
+        stream_idle_timeout_seconds=90,
+    )
+    arch_doc = make_arch_doc("scan-replay-1")
+    db_path = build_scan_db(
+        tmp_path / "quarry.db",
+        repo,
+        arch_doc=arch_doc,
+        panel_snapshot=[entry],
+    )
+
+    selection = resolve_hunt_inputs(
+        db_path=db_path,
+        scan_id="scan-replay-1",
+        repo_path=str(repo),
+        vuln_class="secrets",
+    )
+
+    assert selection.panel.role_config.turn_timeout_seconds == 600
+    assert selection.panel.role_config.stream_idle_timeout_seconds == 90
 
 
 class TestValidateResolver:

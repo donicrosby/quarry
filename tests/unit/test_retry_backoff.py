@@ -204,6 +204,34 @@ def test_transient_exception_class_covers_the_503_family() -> None:
     assert AuthenticationError not in TRANSIENT_EXCEPTIONS
 
 
+def _ok_stream(content: str) -> list[dict[str, Any]]:
+    """A chunk iterator the client aggregates into one response carrying *content*."""
+    base: dict[str, Any] = {
+        "id": "chunk-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "anthropic/claude-opus-4-8",
+    }
+    return [
+        {
+            **base,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": content},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {
+            **base,
+            "choices": [],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        },
+    ]
+
+
 def test_client_passes_retry_policy_to_completion_calls() -> None:
     """complete_structured threads the seconds-scale retry into litellm calls."""
     seen: dict[str, Any] = {}
@@ -214,7 +242,7 @@ def test_client_passes_retry_policy_to_completion_calls() -> None:
         seen.update(kwargs)
         if succeeded["n"] == 1:
             raise ServiceUnavailableError(message="cold", model="m", llm_provider="openai")
-        return _ok(json.dumps({"title": "t", "hypothesis": "h"}))
+        return _ok_stream(json.dumps({"title": "t", "hypothesis": "h"}))
 
     with patch("litellm.completion", side_effect=fake_completion):
         client = LiteLLMModelClient(retry_attempts=3, retry_base_seconds=2.0)

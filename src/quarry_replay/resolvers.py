@@ -243,6 +243,8 @@ def _panel_for_scan_role(
                 model=entry.model,
                 rpm=entry.rate_limit_rpm,
                 turn_timeout_seconds=entry.turn_timeout_seconds,
+                stream_idle_timeout_seconds=entry.stream_idle_timeout_seconds,
+                max_output_tokens=entry.max_output_tokens,
                 tiers=tiers,
                 context_window_tokens=entry.context_window_tokens,
                 context_window_threshold=entry.context_window_threshold,

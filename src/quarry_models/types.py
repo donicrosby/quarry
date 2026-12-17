@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from quarry.schemas import RedactionStatus
+from quarry.schemas import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    RedactionStatus,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -118,6 +122,14 @@ def _empty_strings() -> list[str]:
     return []
 
 
+class EmptyModelContentError(ValueError):
+    """A provider returned no usable content in a completed response."""
+
+
+class TruncatedModelOutputError(EmptyModelContentError):
+    """A provider response was cut at the output budget."""
+
+
 class ModelRequest(BaseModel):
     task_name: str
     scan_id: str
@@ -133,6 +145,12 @@ class ModelRequest(BaseModel):
     # an hours-scale ceiling: it only ever fires on a genuinely hung request, not
     # on legitimately-slow generation.
     timeout_seconds: int = 3600
+    # Longest silence tolerated between chunks of one streamed turn; the loop
+    # overrides it from the role's resolved setting on every request.
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+    # Explicit output budget (tokens) the provider is allowed to generate; the
+    # loop overrides it from the role's resolved setting on every request.
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     response_schema_name: str | None = None
     prompt_version: str = "v1"
     prompt_hash: str = ""
@@ -158,6 +176,7 @@ class ModelResponse[T: BaseModel](BaseModel):
     token_input: int | None = None
     token_output: int | None = None
     cached_tokens: int | None = None
+    usage_estimated: bool = False
     estimated_cost: float | None = None
     finish_reason: str | None = None
     redaction_status: RedactionStatus = RedactionStatus.UNKNOWN

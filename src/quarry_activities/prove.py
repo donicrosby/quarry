@@ -24,6 +24,9 @@ from temporalio import activity
 from quarry.operator_brief import brief_evidence_chunks, parse_operator_brief_json
 from quarry.panel_config import DEFAULT_PANEL, RoleConfig
 from quarry.schemas import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
     BriefDocument,
     CandidateFinding,
     Provider,
@@ -73,7 +76,9 @@ def prove_impl(
     cost_per_iteration: float = 0.0,
     provider_policy: ProviderPolicy | None = None,
     event_sink: Any | None = None,
-    turn_timeout_seconds: int = 120,
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS,
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     limiter: Any | None = None,
     prior_attempts: list[dict[str, Any]] | None = None,
     artifact_root: str | None = None,
@@ -148,6 +153,8 @@ def prove_impl(
         prompt_provenance=PromptProvenance.from_rendered(prompt),
         scan_id=finding.scan_id,
         turn_timeout_seconds=turn_timeout_seconds,
+        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+        max_output_tokens=max_output_tokens,
         limiter=limiter,
         agent_instance_id=compute_agent_instance_id("prove", finding.id),
         agent_log_store=LocalArtifactStore(artifact_root) if artifact_root else None,
@@ -273,6 +280,8 @@ def _prove_activity_impl(
         provider_policy=policy,
         event_sink=make_event_sink(db_path, finding.scan_id),
         turn_timeout_seconds=role_cfg.turn_timeout_seconds,
+        stream_idle_timeout_seconds=role_cfg.stream_idle_timeout_seconds,
+        max_output_tokens=role_cfg.max_output_tokens,
         limiter=limiter,
         prior_attempts=prior_attempts,
         artifact_root=artifact_root,

@@ -175,6 +175,8 @@ def _recon_subsystem_impl(
         prompt_provenance=PromptProvenance.from_rendered(rendered),
         scan_id=scan_id,
         turn_timeout_seconds=recon_role.turn_timeout_seconds,
+        stream_idle_timeout_seconds=recon_role.stream_idle_timeout_seconds,
+        max_output_tokens=recon_role.max_output_tokens,
         agent_instance_id=compute_agent_instance_id("recon", assignment.name),
         agent_log_store=LocalArtifactStore(artifact_root) if artifact_root else None,
         replay_mode=replay_mode,

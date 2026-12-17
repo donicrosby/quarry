@@ -5,15 +5,28 @@ Written RED first — these fail until quarry_models/loop.py is created.
 
 from __future__ import annotations
 
+import json
+import logging
+import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+import litellm
+import pytest
 from pydantic import BaseModel
 
-from quarry.schemas import AgentStep
+from quarry.schemas import AgentStep, ModelInvocation, utc_now
+from quarry_models.litellm_client import LiteLLMModelClient
 from quarry_models.loop import ToolCallRequest, run_agent_loop
 from quarry_models.mock_client import MockModelClient
-from quarry_models.types import BudgetSpec, ModelRequest, ModelResponse
+from quarry_models.types import (
+    BudgetSpec,
+    EmptyModelContentError,
+    ModelRequest,
+    ModelResponse,
+    TruncatedModelOutputError,
+)
 from quarry_tools.builtins import BUILTIN_REGISTRY
 from quarry_tools.runner import ToolRunner
 
@@ -25,6 +38,10 @@ from quarry_tools.runner import ToolRunner
 class _DummyAnswer(BaseModel):
     result: str = "ok"
     tool_calls: list[Any] = []  # empty means "final answer"
+
+
+def _timeout_error() -> Exception:
+    return litellm.exceptions.Timeout("turn deadline exceeded", model="m", llm_provider="p")
 
 
 def _make_runner(tmp_path: Path) -> ToolRunner:
@@ -425,6 +442,285 @@ def test_parse_failure_exhausts_retries_and_halts(tmp_path: Path) -> None:
     assert client.calls == 3
 
 
+# ---------------------------------------------------------------------------
+# Empty-content repair — an empty reply is repaired as itself
+# ---------------------------------------------------------------------------
+
+
+def _render_feedback(name: str, variables: dict[str, Any]) -> str:
+    """Render a _feedback template through the same registry the loop reads."""
+    from quarry_prompts import get_registry
+    from quarry_prompts.build_prompt import build_prompt
+
+    prompt = build_prompt(
+        registry=get_registry(),
+        role="_feedback",
+        name=name,
+        version="1.0.0",
+        variables=variables,
+    )
+    return prompt.messages[1].content
+
+
+def _answer(response_model: type[Any]) -> Any:
+    return type(
+        "Resp",
+        (),
+        {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+    )()
+
+
+class _AlwaysEmpty:
+    """Every reply carries no content."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.feedbacks: list[str] = []
+
+    def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+        self.calls += 1
+        self.feedbacks.append(request.messages[-1].content)
+        raise EmptyModelContentError("the provider returned an empty reply")
+
+
+def test_an_empty_first_answer_repairs_once_with_the_empty_content_feedback(
+    tmp_path: Path,
+) -> None:
+    """One empty reply is repaired once, in place, as an empty reply."""
+
+    class _EmptyThenAnswer(_AlwaysEmpty):
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                raise EmptyModelContentError("the provider returned an empty reply")
+            self.feedbacks.append(request.messages[-1].content)
+            return _answer(response_model)
+
+    client = _EmptyThenAnswer()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="recon",
+        agent_kind="subsystem",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.calls == 2  # the empty reply plus exactly one repair re-prompt
+    assert result.iterations_used == 1  # the repair does not advance the counter
+    assert client.feedbacks == [_render_feedback("empty_content", {"retries_remaining": 1})]
+
+
+def test_persistent_empty_content_keeps_the_parse_retry_bound(tmp_path: Path) -> None:
+    """Empty content adds no retries: max_parse_retries re-prompts, then halt."""
+    client = _AlwaysEmpty()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=10,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "schema_rejected"
+    assert client.calls == 3  # the initial call plus exactly 2 repair re-prompts
+    assert result.iterations_used == 1
+
+
+def test_a_truncated_empty_reply_still_gets_the_empty_reply_feedback(tmp_path: Path) -> None:
+    """An empty reply cut at the budget is marked truncated and repaired as empty."""
+
+    class _TruncatedEmptyThenAnswer(_AlwaysEmpty):
+        def __init__(self) -> None:
+            super().__init__()
+            self.invocations: list[Any] = []
+
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                self.invocations.append(
+                    ModelInvocation(
+                        id="inv-truncated-empty",
+                        scan_id="scan-1",
+                        workspace_id="local",
+                        task_name="hunt-loop",
+                        role="hunt",
+                        provider="mock",
+                        model="mock",
+                        estimated_cost=0.0,
+                        created_at=utc_now(),
+                        outcome="truncated",
+                        finish_reason="length",
+                    )
+                )
+                raise EmptyModelContentError("the provider returned an empty reply")
+            self.feedbacks.append(request.messages[-1].content)
+            return _answer(response_model)
+
+    client = _TruncatedEmptyThenAnswer()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.invocations[0].outcome == "truncated"
+    assert client.feedbacks == [_render_feedback("empty_content", {"retries_remaining": 1})]
+
+
+def test_a_truncated_but_parsed_reply_is_not_told_its_reply_was_empty(
+    tmp_path: Path,
+) -> None:
+    """A non-empty reply cut at the budget gets cut feedback, not empty feedback."""
+    truncated_detail = "completion content was cut at the output budget and may be incomplete"
+
+    class _TruncatedParsedThenAnswer:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.feedbacks: list[str] = []
+            self.invocations: list[ModelInvocation] = []
+
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                self.invocations.append(
+                    ModelInvocation(
+                        id="inv-truncated-parsed",
+                        scan_id="scan-1",
+                        workspace_id="local",
+                        task_name="hunt-loop",
+                        role="hunt",
+                        provider="mock",
+                        model="mock",
+                        estimated_cost=0.0,
+                        created_at=utc_now(),
+                        outcome="truncated",
+                        finish_reason="length",
+                    )
+                )
+                raise TruncatedModelOutputError(truncated_detail)
+            self.feedbacks.append(request.messages[-1].content)
+            return _answer(response_model)
+
+    client = _TruncatedParsedThenAnswer()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.calls == 2
+    assert client.invocations[0].outcome == "truncated"
+    feedback = client.feedbacks[0]
+    assert "cut" in feedback.lower()
+    assert "empty" not in feedback.lower(), (
+        f"feedback for a truncated-but-parsed reply claims it was empty: {feedback!r}"
+    )
+
+
+def test_non_empty_malformed_output_keeps_the_generic_schema_repair_feedback(
+    tmp_path: Path,
+) -> None:
+    """Non-empty unparseable output is repaired with the schema-repair text."""
+
+    class _MalformedThenAnswer:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.error_detail = ""
+            self.feedbacks: list[str] = []
+
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                try:
+                    response_model.model_validate_json("{ this is not valid json")
+                except Exception as exc:
+                    self.error_detail = str(exc)
+                    raise
+            self.feedbacks.append(request.messages[-1].content)
+            return _answer(response_model)
+
+    client = _MalformedThenAnswer()
+    result = run_agent_loop(
+        client=client,  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        max_parse_retries=2,
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.feedbacks == [
+        _render_feedback(
+            "schema_repair",
+            {"error_detail": client.error_detail, "retries_remaining": 1},
+        )
+    ]
+
+
+def test_the_repair_warning_labels_attempts_within_the_bound(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Persistent empty content logs attempts 1/max..max/max, never max+1/max."""
+    client = _AlwaysEmpty()
+    with caplog.at_level(logging.WARNING, logger="quarry_models.loop"):
+        result = run_agent_loop(
+            client=client,  # type: ignore[arg-type]
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            budget_spec=BudgetSpec(max_cost_usd=10.0),
+            response_model=_DummyAnswer,
+            max_iterations=10,
+            max_parse_retries=2,
+        )
+
+    assert result.stop_reason == "schema_rejected"
+    repairs = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "quarry_models.loop" and record.levelno == logging.WARNING
+    ]
+    assert len(repairs) == 2
+    assert "empty" in repairs[0]
+    assert "attempt 1/2" in repairs[0]
+    assert "attempt 2/2" in repairs[1]
+    assert all("3/2" not in line for line in repairs)
+
+
 def test_tool_security_error_is_fed_back_not_fatal(tmp_path: Path) -> None:
     """A path-escape (ToolSecurityError) from a model's bad args must not crash the loop."""
     from quarry_models.loop import ToolCallRequest
@@ -593,8 +889,8 @@ def test_turn_timeout_seconds_reaches_model_request(tmp_path: Path) -> None:
     assert received_timeouts == [45]
 
 
-def test_turn_timeout_seconds_default_is_120(tmp_path: Path) -> None:
-    """When turn_timeout_seconds is omitted the default of 120 s is used."""
+def test_turn_timeout_seconds_default_is_600(tmp_path: Path) -> None:
+    """When turn_timeout_seconds is omitted the shared 600 s default is used."""
     received_timeouts: list[int] = []
 
     class _TimeoutDefaultClient:
@@ -617,4 +913,362 @@ def test_turn_timeout_seconds_default_is_120(tmp_path: Path) -> None:
         response_model=_DummyAnswer,
         max_iterations=5,
     )
-    assert received_timeouts == [120]
+    assert received_timeouts == [600]
+
+
+def test_stream_idle_timeout_seconds_reaches_model_request(tmp_path: Path) -> None:
+    """The idle deadline rides the same path as the turn deadline."""
+    received: list[int] = []
+
+    class _IdleSpyClient:
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            received.append(request.stream_idle_timeout_seconds)
+            return type(
+                "Resp",
+                (),
+                {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+            )()
+
+    run_agent_loop(
+        client=_IdleSpyClient(),  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=5,
+        stream_idle_timeout_seconds=30,
+    )
+    assert received == [30]
+
+
+def test_stream_idle_timeout_seconds_defaults_to_120(tmp_path: Path) -> None:
+    """With no override the idle deadline resolves to the shared 120 s default."""
+    received: list[int] = []
+
+    class _IdleDefaultClient:
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            received.append(request.stream_idle_timeout_seconds)
+            return type(
+                "Resp",
+                (),
+                {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+            )()
+
+    run_agent_loop(
+        client=_IdleDefaultClient(),  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=5,
+    )
+    assert received == [120]
+
+
+def test_max_output_tokens_reaches_model_request(tmp_path: Path) -> None:
+    """The budget rides the same resolution path as the turn deadline."""
+    received: list[int] = []
+
+    class _BudgetSpyClient:
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            received.append(request.max_output_tokens)
+            return type(
+                "Resp",
+                (),
+                {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+            )()
+
+    run_agent_loop(
+        client=_BudgetSpyClient(),  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=5,
+        max_output_tokens=2048,
+    )
+    assert received == [2048]
+
+
+def test_max_output_tokens_defaults_to_8192(tmp_path: Path) -> None:
+    """With no override the budget resolves to the shared 8192-token default."""
+    received: list[int] = []
+
+    class _BudgetDefaultClient:
+        def complete_structured(self, request: Any, response_model: type[Any]) -> Any:
+            received.append(request.max_output_tokens)
+            return type(
+                "Resp",
+                (),
+                {"parsed": response_model(result="done", tool_calls=[]), "estimated_cost": 0.0},
+            )()
+
+    run_agent_loop(
+        client=_BudgetDefaultClient(),  # type: ignore[arg-type]
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="s",
+        initial_user_message="u",
+        runner=_make_runner(tmp_path),
+        budget_spec=BudgetSpec(max_cost_usd=10.0),
+        response_model=_DummyAnswer,
+        max_iterations=5,
+    )
+    assert received == [8192]
+
+
+def _scripted_litellm(script: list[Any]) -> tuple[Any, list[dict[str, Any]]]:
+    """Return a counted ``litellm.completion`` stand-in and its recorded calls."""
+    calls: list[dict[str, Any]] = []
+    pending = list(script)
+
+    def _completion(**kwargs: Any) -> Any:
+        calls.append(dict(kwargs))
+        item = pending.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    return _completion, calls
+
+
+def _completion_payload(payload: dict[str, Any]) -> Any:
+    """A chunk iterator aggregating to *payload*, with a final usage chunk."""
+    model = "anthropic/claude-opus-4-8"
+    base: dict[str, Any] = {
+        "id": "chunk-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": model,
+    }
+    return [
+        {
+            **base,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": json.dumps(payload)},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {
+            **base,
+            "choices": [],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        },
+    ]
+
+
+def test_timeout_then_success_returns_in_one_iteration(tmp_path: Path) -> None:
+    """A timeout then a success on the doubled cap costs no iteration."""
+    fake, calls = _scripted_litellm(
+        [_timeout_error(), _completion_payload({"result": "done", "tool_calls": []})]
+    )
+    with patch("litellm.completion", fake):
+        result = run_agent_loop(
+            client=LiteLLMModelClient(),
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            budget_spec=BudgetSpec(max_cost_usd=10.0),
+            response_model=_DummyAnswer,
+            max_iterations=3,
+            turn_timeout_seconds=600,
+        )
+
+    assert result.stop_reason == "final_answer"
+    assert result.iterations_used == 1
+    assert [call["timeout"] for call in calls] == [600, 1200]
+
+
+def test_two_timeouts_burn_one_iteration_with_corrective_feedback(tmp_path: Path) -> None:
+    """Both attempts time out: exactly two attempts, the turn burns, the next carries feedback."""
+    fake, calls = _scripted_litellm(
+        [
+            _timeout_error(),
+            _timeout_error(),
+            _completion_payload({"result": "done", "tool_calls": []}),
+        ]
+    )
+    with patch("litellm.completion", fake):
+        result = run_agent_loop(
+            client=LiteLLMModelClient(),
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            budget_spec=BudgetSpec(max_cost_usd=10.0),
+            response_model=_DummyAnswer,
+            max_iterations=3,
+            turn_timeout_seconds=600,
+        )
+
+    assert result.stop_reason == "final_answer"
+    # One burned iteration, then the answer: two timeout attempts, one success.
+    assert result.iterations_used == 2
+    assert len(calls) == 3
+    assert [call["timeout"] for call in calls] == [600, 1200, 600]
+    feedback = calls[2]["messages"][-1]["content"]
+    assert "provider or network error" in feedback
+
+
+class _StallingStream:
+    """A streamed completion that yields one chunk, then nothing until it is closed.
+
+    The wait is bounded so an implementation that never closes the stream fails
+    the test instead of hanging the suite.
+    """
+
+    def __init__(self) -> None:
+        self.closed = False
+        self._started = False
+        self._closed = threading.Event()
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __next__(self) -> Any:
+        if not self._started:
+            self._started = True
+            return {
+                "id": "chunk-1",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "anthropic/claude-opus-4-8",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": "x"},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+        self._closed.wait(timeout=5.0)
+        raise StopIteration
+
+    def close(self) -> None:
+        self.closed = True
+        self._closed.set()
+
+
+def test_an_idle_deadline_burns_the_iteration_after_the_doubled_retry(tmp_path: Path) -> None:
+    """A stalled stream times out on both attempts; the next turn carries the feedback."""
+    first = _StallingStream()
+    second = _StallingStream()
+    fake, calls = _scripted_litellm(
+        [first, second, _completion_payload({"result": "done", "tool_calls": []})]
+    )
+    with patch("litellm.completion", fake):
+        result = run_agent_loop(
+            client=LiteLLMModelClient(),
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            budget_spec=BudgetSpec(max_cost_usd=10.0),
+            response_model=_DummyAnswer,
+            max_iterations=3,
+            turn_timeout_seconds=600,
+            stream_idle_timeout_seconds=1,
+        )
+
+    assert result.stop_reason == "final_answer"
+    # The deadline failure retried once at the doubled total, then burned the turn.
+    assert result.iterations_used == 2
+    assert [call["timeout"] for call in calls] == [600, 1200, 600]
+    assert first.closed is True
+    assert second.closed is True
+    feedback = calls[2]["messages"][-1]["content"]
+    assert "provider or network error" in feedback
+
+
+# ---------------------------------------------------------------------------
+# Paid-call records — the running cost reads every recorded call
+# ---------------------------------------------------------------------------
+
+
+def _priced_invocation(cost: float) -> ModelInvocation:
+    return ModelInvocation(
+        id=f"inv-{cost}",
+        scan_id="scan-1",
+        workspace_id="local",
+        task_name="hunt-loop",
+        role="hunt",
+        provider="mock",
+        model="mock",
+        estimated_cost=cost,
+        created_at=utc_now(),
+    )
+
+
+class _PricedFailureClient(MockModelClient):
+    """Behaves like a paid reply that is recorded and then fails to parse."""
+
+    def __init__(self, cost: float, *, failures: int) -> None:
+        super().__init__(default=_DummyAnswer(result="done"))
+        self._cost = cost
+        self._failures = failures
+        self.calls = 0
+
+    def complete_structured(self, request: ModelRequest, response_model: type[Any]) -> Any:
+        self.calls += 1
+        if self.calls <= self._failures:
+            self.invocations.append(_priced_invocation(self._cost))
+            raise EmptyModelContentError("the provider returned an empty reply")
+        return super().complete_structured(request, response_model)
+
+
+def test_parse_failing_call_cost_counts_toward_the_running_total(tmp_path: Path) -> None:
+    """A failed parse is paid spend: its record's cost enters the total."""
+    client = _PricedFailureClient(0.05, failures=1)
+
+    result = run_agent_loop(
+        client=client,
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="sys",
+        initial_user_message="analyze",
+        runner=_make_runner(tmp_path),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        budget_spec=BudgetSpec(max_cost_usd=1.0),
+    )
+
+    assert result.stop_reason == "final_answer"
+    assert client.calls == 2
+    assert result.total_cost == 0.05
+
+
+def test_budget_halts_before_reprompting_a_costly_failed_call(tmp_path: Path) -> None:
+    """The cap counts the failed call and stops before the repair re-prompt."""
+    client = _PricedFailureClient(0.05, failures=100)
+
+    result = run_agent_loop(
+        client=client,
+        role="hunt",
+        agent_kind="hunt",
+        system_prompt="sys",
+        initial_user_message="analyze",
+        runner=_make_runner(tmp_path),
+        response_model=_DummyAnswer,
+        max_iterations=3,
+        budget_spec=BudgetSpec(max_cost_usd=0.01),
+    )
+
+    assert result.stop_reason == "budget_exceeded"
+    assert client.calls == 1

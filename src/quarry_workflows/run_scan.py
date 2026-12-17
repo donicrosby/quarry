@@ -924,6 +924,8 @@ class RunScanWorkflow:
                     model=recon_panel_entry.model,
                     rpm=recon_panel_entry.rate_limit_rpm,
                     turn_timeout_seconds=recon_panel_entry.turn_timeout_seconds,
+                    stream_idle_timeout_seconds=recon_panel_entry.stream_idle_timeout_seconds,
+                    max_output_tokens=recon_panel_entry.max_output_tokens,
                 ).model_dump_json()
 
             # return_exceptions=True: a subsystem recon failing must not fail the
@@ -5133,6 +5135,8 @@ def panel_json_for_role(scan: Scan, role: str) -> str | None:
         model=entry.model,
         rpm=entry.rate_limit_rpm,
         turn_timeout_seconds=entry.turn_timeout_seconds,
+        stream_idle_timeout_seconds=entry.stream_idle_timeout_seconds,
+        max_output_tokens=entry.max_output_tokens,
         tiers=tiers,
         context_window_tokens=entry.context_window_tokens,
         context_window_threshold=entry.context_window_threshold,

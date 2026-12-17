@@ -30,7 +30,7 @@ from quarry.schemas import (
 from quarry_activities.hunt import hunt_activity, hunt_impl
 from quarry_models.loop import ToolCallRequest
 from quarry_models.mock_client import MockModelClient
-from quarry_models.types import BudgetSpec
+from quarry_models.types import BudgetSpec, ModelRequest, ModelResponse
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -207,7 +207,18 @@ def test_hunt_activity_budget_exhaustion(tmp_path: Path, monkeypatch: pytest.Mon
         findings=[],
         tool_calls=[ToolCallRequest(tool="grep", inputs={"pattern": "exec", "path": "."})],
     )
-    client = MockModelClient(default=looping_response)
+
+    class _PricedClient(MockModelClient):
+        """Records each turn at the configured per-iteration estimate."""
+
+        def complete_structured[T: BaseModel](
+            self, request: ModelRequest, response_model: type[T]
+        ) -> ModelResponse[T]:
+            response = super().complete_structured(request, response_model)
+            self.invocations[-1].estimated_cost = 0.001
+            return response
+
+    client = _PricedClient(default=looping_response)
     findings, _gaps = hunt_impl(
         task=task,
         repo_path=str(tmp_path),
@@ -499,3 +510,26 @@ def test_hunt_finding_uses_task_class_not_model_label(tmp_path: Path) -> None:
     assert len(findings) == 1
     assert findings[0].vuln_class == VulnerabilityClass.IDOR
     assert findings[0].source_refs and findings[0].source_refs[0].file_path == "app.py"
+
+
+def test_hunt_activity_passes_the_resolved_output_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wrapper hands the role's resolved budget to the loop path."""
+    from quarry.panel_config import RoleConfig
+    from quarry.schemas import Provider
+
+    captured: dict[str, Any] = {}
+
+    def _fake_impl(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr("quarry_activities.hunt.hunt_impl", _fake_impl)
+    panel_json = RoleConfig(
+        provider=Provider.MOCK, model="mock-v1", rpm=30, max_output_tokens=2048
+    ).model_dump_json()
+
+    hunt_activity(_make_task(), str(tmp_path), max_iterations=1, panel_json=panel_json)
+
+    assert captured["max_output_tokens"] == 2048

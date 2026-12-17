@@ -43,6 +43,9 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel, ValidationError, model_validator
 
 from quarry.schemas import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
     ActionReasoning,
     AgentLoopResult,
     AgentStep,
@@ -64,10 +67,12 @@ from quarry_models.redaction import neutralize_target_content_tags, scrub
 from quarry_models.types import (
     CHARS_PER_TOKEN,
     BudgetSpec,
+    EmptyModelContentError,
     ModelMessage,
     ModelRequest,
     PromptProvenance,
     ProviderPolicy,
+    TruncatedModelOutputError,
 )
 from quarry_prompts import get_registry
 from quarry_prompts.build_prompt import build_prompt
@@ -86,6 +91,27 @@ _RESET_RECENT_TURNS = 2
 # One-line cap on a turn's condensed tool-result observation. A verbose
 # read_file/grep output must not re-inflate the context the reset just shrank.
 _OBSERVATION_MAX_CHARS = 200
+
+
+def _invocation_snapshot(client: Any) -> list[Any]:
+    records = getattr(client, "invocations", None)
+    if not isinstance(records, list):
+        return []
+    return list(cast("list[Any]", records))
+
+
+def _has_invocation_records(client: Any) -> bool:
+    return isinstance(getattr(client, "invocations", None), list)
+
+
+def _recorded_cost(invocations: list[Any]) -> float | None:
+    total = 0.0
+    for invocation in invocations:
+        cost = getattr(invocation, "estimated_cost", None)
+        if not isinstance(cost, int | float):
+            return None
+        total += float(cost)
+    return total
 
 
 def _hash_text(text: str) -> str:
@@ -397,6 +423,34 @@ def _render_schema_repair_feedback(
         )
 
 
+def _render_empty_content_feedback(
+    retries_remaining: int,
+) -> str:
+    """Render the empty-content repair feedback from the registry template.
+
+    All prompt text lives in the .j2 file (ADR-019). This function only passes
+    variables to the template renderer.
+    """
+    registry = get_registry()
+    try:
+        prompt = build_prompt(
+            registry=registry,
+            role="_feedback",
+            name="empty_content",
+            version="1.0.0",
+            variables={"retries_remaining": retries_remaining},
+        )
+        # The feedback template has only a developer part, which lands in messages[1].
+        feedback_text = prompt.messages[1].content if len(prompt.messages) > 1 else ""
+        return feedback_text
+    except Exception:
+        # Fallback — should only happen if the template is missing; never inline text.
+        return (
+            f"Your previous response was empty. Return only a valid JSON object "
+            f"in the message content. Retries remaining: {retries_remaining}."
+        )
+
+
 def run_agent_loop(
     *,
     client: Any,
@@ -425,9 +479,15 @@ def run_agent_loop(
     # per-part hashes so loop-sourced invocations are verifiable.  When None, the
     # loop leaves the hashes empty exactly as before (backward compatible).
     prompt_provenance: PromptProvenance | None = None,
-    # Per-turn model-call wall-clock timeout.  Set to 120 s so Chutes queue
-    # delays surface as a retriable activity failure rather than a hung scan.
-    turn_timeout_seconds: int = 120,
+    # Per-turn model-call wall-clock timeout, resolving to the shared default
+    # when the caller names no override.
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS,
+    # Longest silence tolerated between chunks of one streamed turn; rides the
+    # same resolution path as the turn deadline.
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    # Explicit output budget (tokens) every request carries, resolving to the
+    # shared default when the caller names no override.
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     # Per-tier cap on the total number of tool calls this loop may issue (MDASH
     # per-role caps, task 1.3).  ``None`` = bounded only by ``max_iterations``.
     tool_call_cap: int | None = None,
@@ -622,8 +682,6 @@ def run_agent_loop(
         reprompt_rejected_refs: list[str] = []
         # Scrubbed hypothesis of the first accepted ProposedAction (if any).
         accepted_reasoning_summary: str | None = None
-        # Bound inside the sub-loop on a successful model call; remain None only when
-        # model_call_failed is set (the `continue` below skips every use of them).
         response: Any = None
         parsed: Any = None
         while True:
@@ -637,29 +695,49 @@ def run_agent_loop(
             if provider_policy is not None:
                 req_kwargs["provider_policy"] = provider_policy
             req_kwargs["timeout_seconds"] = turn_timeout_seconds
+            req_kwargs["stream_idle_timeout_seconds"] = stream_idle_timeout_seconds
+            req_kwargs["max_output_tokens"] = max_output_tokens
             request = ModelRequest(**req_kwargs)  # type: ignore[arg-type]
             _log.info("[%s turn=%d] → model", agent_kind, iteration)
-            # Open models intermittently emit unparseable/non-conforming JSON.
-            # Schema/parse failures → bounded re-prompt (parse_retries) that does NOT
-            # burn a real iteration, mirroring the ADR-020 reasoning-retry pattern.
-            # Provider/network failures (timeout, etc.) still burn an iteration so
-            # the loop naturally backs off on transient outages.
+            before_invocations = _invocation_snapshot(client)
             try:
                 if limiter is not None:
                     limiter.acquire()
                 response = client.complete_structured(request, response_model)
-            except ValidationError as exc:
+                if _has_invocation_records(client):
+                    recorded = _recorded_cost(
+                        _invocation_snapshot(client)[len(before_invocations) :]
+                    )
+                    turn_cost = (
+                        recorded
+                        if recorded is not None
+                        else float(getattr(response, "estimated_cost", 0.0) or 0.0)
+                    )
+                else:
+                    turn_cost = cost_per_iteration + float(
+                        getattr(response, "estimated_cost", 0.0) or 0.0
+                    )
+                total_cost += turn_cost
+            except (ValidationError, EmptyModelContentError) as exc:
                 # Schema / parse failure — re-prompt in-place without burning iteration.
-                parse_retries += 1
-                _log.warning(
-                    "[%s turn=%d] schema/parse failure (retry %d/%d): %s",
-                    agent_kind,
-                    iteration,
-                    parse_retries,
-                    max_parse_retries,
-                    exc,
-                )
-                if parse_retries > max_parse_retries:
+                after_invocations = _invocation_snapshot(client)
+                failed_call_cost = _recorded_cost(after_invocations[len(before_invocations) :])
+                if failed_call_cost is not None:
+                    total_cost += failed_call_cost
+                else:
+                    total_cost += cost_per_iteration
+                if budget_spec.max_cost_usd is not None and total_cost >= budget_spec.max_cost_usd:
+                    return _finish(
+                        AgentLoopResult(
+                            final_answer=None,
+                            steps=steps,
+                            iterations_used=iteration,
+                            total_cost=total_cost,
+                            stop_reason="budget_exceeded",
+                            unauthorized_tool_denials=list(unauthorized_denials),
+                        )
+                    )
+                if parse_retries >= max_parse_retries:
                     # Exhausted parse retries — halt cleanly.
                     steps.append(
                         AgentStep(
@@ -680,15 +758,61 @@ def run_agent_loop(
                             unauthorized_tool_denials=list(unauthorized_denials),
                         )
                     )
-                # Render repair feedback from the registry template (ADR-019).
-                feedback = _render_schema_repair_feedback(
-                    error_detail=str(exc),
-                    retries_remaining=max_parse_retries - parse_retries,
-                )
+                parse_retries += 1
+                retries_remaining = max_parse_retries - parse_retries
+                # Render repair feedback from the registry template (ADR-019). An
+                # empty reply is its own case: it gets the empty-content feedback
+                # and a warning naming it, on the same bounded counter. The label
+                # counts the attempted repair, so it starts at 1 and never passes
+                # the bound.
+                if isinstance(exc, EmptyModelContentError) and not isinstance(
+                    exc, TruncatedModelOutputError
+                ):
+                    _log.warning(
+                        "[%s turn=%d] empty-content repair (attempt %d/%d): %s",
+                        agent_kind,
+                        iteration,
+                        parse_retries,
+                        max_parse_retries,
+                        exc,
+                    )
+                    feedback = _render_empty_content_feedback(
+                        retries_remaining=retries_remaining,
+                    )
+                else:
+                    _log.warning(
+                        "[%s turn=%d] schema/parse failure (attempt %d/%d): %s",
+                        agent_kind,
+                        iteration,
+                        parse_retries,
+                        max_parse_retries,
+                        exc,
+                    )
+                    feedback = _render_schema_repair_feedback(
+                        error_detail=str(exc),
+                        retries_remaining=retries_remaining,
+                    )
                 history.append(ModelMessage(role="assistant", content="(unusable response)"))
                 history.append(ModelMessage(role="user", content=feedback))
                 continue  # re-prompt this turn (does NOT advance iteration)
             except Exception as exc:
+                after_invocations = _invocation_snapshot(client)
+                failed_call_cost = _recorded_cost(after_invocations[len(before_invocations) :])
+                if failed_call_cost is not None:
+                    total_cost += failed_call_cost
+                else:
+                    total_cost += cost_per_iteration
+                if budget_spec.max_cost_usd is not None and total_cost >= budget_spec.max_cost_usd:
+                    return _finish(
+                        AgentLoopResult(
+                            final_answer=None,
+                            steps=steps,
+                            iterations_used=iteration,
+                            total_cost=total_cost,
+                            stop_reason="budget_exceeded",
+                            unauthorized_tool_denials=list(unauthorized_denials),
+                        )
+                    )
                 # Provider/network failure — burn this iteration, let the model retry later.
                 _log.warning(
                     "[%s turn=%d] model call failed (%s: %s); retrying next turn",
@@ -861,6 +985,19 @@ def run_agent_loop(
         # The model call failed this turn; consume the iteration and retry. The
         # corrective feedback is already in history. max_iterations bounds it.
         if model_call_failed:
+            if not _has_invocation_records(client):
+                total_cost += cost_per_iteration
+            if budget_spec.max_cost_usd is not None and total_cost >= budget_spec.max_cost_usd:
+                return _finish(
+                    AgentLoopResult(
+                        final_answer=None,
+                        steps=steps,
+                        iterations_used=iteration,
+                        total_cost=total_cost,
+                        stop_reason="budget_exceeded",
+                        unauthorized_tool_denials=list(unauthorized_denials),
+                    )
+                )
             continue
         # Past this point the sub-loop completed normally, so both are bound.
         assert response is not None
@@ -913,11 +1050,6 @@ def run_agent_loop(
                 reasoning_summary=accepted_reasoning_summary,
             )
         )
-
-        # Accumulate cost
-        total_cost += cost_per_iteration
-        if hasattr(response, "estimated_cost") and response.estimated_cost:
-            total_cost += float(response.estimated_cost)
 
         if not tool_calls:
             _log.info("[%s turn=%d] final answer", agent_kind, iteration)

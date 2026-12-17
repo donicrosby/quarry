@@ -25,7 +25,13 @@ from pydantic import BaseModel
 from temporalio import activity
 
 from quarry.panel_config import DEFAULT_PANEL, RoleConfig
-from quarry.schemas import ArchitectureDoc, Provider
+from quarry.schemas import (
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_TURN_TIMEOUT_SECONDS,
+    ArchitectureDoc,
+    Provider,
+)
 from quarry_activities.event_sink import make_event_sink
 from quarry_activities.model_cost import persist_model_invocations
 from quarry_artifacts.local import LocalArtifactStore
@@ -146,7 +152,9 @@ def live_recon_impl(
     cost_per_iteration: float = 0.0,
     provider_policy: ProviderPolicy | None = None,
     event_sink: Any | None = None,
-    turn_timeout_seconds: int = 120,
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS,
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     limiter: Any | None = None,
     target_summary: str | None = None,
     allowed_hosts: list[str] | tuple[str, ...] | None = None,
@@ -219,6 +227,8 @@ def live_recon_impl(
         prompt_provenance=PromptProvenance.from_rendered(prompt),
         scan_id=scan_id,
         turn_timeout_seconds=turn_timeout_seconds,
+        stream_idle_timeout_seconds=stream_idle_timeout_seconds,
+        max_output_tokens=max_output_tokens,
         limiter=limiter,
         agent_instance_id=compute_agent_instance_id("live_recon", scan_id) if scan_id else None,
         agent_log_store=LocalArtifactStore(artifact_root) if artifact_root else None,
@@ -332,6 +342,8 @@ def _live_recon_activity_impl(
         provider_policy=policy,
         event_sink=make_event_sink(db_path, scan_id) if scan_id else None,
         turn_timeout_seconds=role_cfg.turn_timeout_seconds,
+        stream_idle_timeout_seconds=role_cfg.stream_idle_timeout_seconds,
+        max_output_tokens=role_cfg.max_output_tokens,
         limiter=limiter,
         target_summary=target_summary,
         allowed_hosts=allowed_hosts,

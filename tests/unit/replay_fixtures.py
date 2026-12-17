@@ -26,6 +26,7 @@ from quarry.schemas import (
     FindingStatus,
     KBComponentEntity,
     KBRootIndex,
+    ModelPanelEntry,
     Scan,
     ScanStatus,
     Severity,
@@ -146,6 +147,7 @@ def build_scan_db(
     metadata: dict[str, Any] | None = None,
     candidates: list[CandidateFinding] | None = None,
     arch_doc: ArchitectureDoc | None = None,
+    panel_snapshot: list[ModelPanelEntry] | None = None,
 ) -> str:
     """Persist a completed scan (and optional findings/doc) through the repository."""
     now = datetime.now(UTC)
@@ -156,6 +158,8 @@ def build_scan_db(
         vuln_classes=vuln_classes,
         metadata=metadata if metadata is not None else {"repo_path": str(repo)},
     )
+    if panel_snapshot is not None:
+        scan = scan.model_copy(update={"panel_snapshot": panel_snapshot})
     repository = make_repository(db_path)
     repository.create_scan(scan, target)
     for finding in candidates or []:

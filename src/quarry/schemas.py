@@ -12,6 +12,19 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# Per-turn model deadline (seconds), the single source of truth for every site
+# that defaults one. A reasoning model's slow tail needs minutes of headroom: the
+# deadline is the total of a reasoning turn plus its answer, not one chunk.
+DEFAULT_TURN_TIMEOUT_SECONDS = 600
+# Longest silence tolerated between chunks of one streamed turn, before the
+# stream is treated as stalled. Also the single source of truth for its sites.
+DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS = 120
+# Explicit output budget (tokens) every model request carries. One shared default
+# with headroom above a reasoning model's healthy reasoning: a completion that
+# runs past it comes back truncated-and-marked instead of silently empty, and no
+# request falls back to the provider deployment's unbounded default.
+DEFAULT_MAX_OUTPUT_TOKENS = 8192
+
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
@@ -695,7 +708,11 @@ class ModelPanelEntry(BaseModel):
     provider: str
     model: str
     rate_limit_rpm: int = 30
-    turn_timeout_seconds: int = 120
+    turn_timeout_seconds: int = DEFAULT_TURN_TIMEOUT_SECONDS
+    stream_idle_timeout_seconds: int = DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS
+    # Explicit output budget the scan's requests carry, frozen with the panel so
+    # replay/rerun dispatches the same bound.
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
     # Serialised ModelTier dicts (MDASH ensemble). Stored as plain dicts to keep
     # schemas.py free of a panel_config import (panel_config already imports this
     # module, so the reverse would be circular). Reconstructed into ModelTier by
@@ -1672,6 +1689,9 @@ class GroundTruthFinding(BaseModel):
     expected_proof_type: str | None = None
 
 
+ModelOutcome = Literal["parsed", "empty_content", "malformed", "truncated", "provider_error"]
+
+
 class ModelInvocation(BaseModel):
     id: str
     scan_id: str
@@ -1680,6 +1700,9 @@ class ModelInvocation(BaseModel):
     role: str
     provider: str
     model: str
+    outcome: ModelOutcome = "parsed"
+    finish_reason: str | None = None
+    max_output_tokens: int | None = None
     # Template provenance fields (ADR-019).
     # Legacy flat fields (prompt_version, prompt_hash) removed — old DB records
     # that contain them deserialize fine because Pydantic ignores extra fields.
@@ -1696,6 +1719,9 @@ class ModelInvocation(BaseModel):
     token_input: int | None = None
     token_output: int | None = None
     cached_tokens: int | None = None
+    # True when the tokens were counted locally because the provider sent no
+    # usage chunk; the budget cap must never read an estimated turn as free.
+    usage_estimated: bool = False
     estimated_cost: float | None = None
     scrubber_hits: int = 0
     redaction_status: RedactionStatus = RedactionStatus.UNKNOWN
