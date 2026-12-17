@@ -684,6 +684,7 @@ def run_agent_loop(
         response: Any = None
         parsed: Any = None
         while True:
+            turn_cost = 0.0
             req_kwargs: dict[str, Any] = {
                 "task_name": f"{role}-loop",
                 "scan_id": _request_scan_id,
@@ -713,16 +714,15 @@ def run_agent_loop(
                         else float(getattr(response, "estimated_cost", 0.0) or 0.0)
                     )
                 else:
-                    turn_cost = cost_per_iteration + float(
-                        getattr(response, "estimated_cost", 0.0) or 0.0
-                    )
-                total_cost += turn_cost
+                    turn_cost = float(getattr(response, "estimated_cost", 0.0) or 0.0)
             except (ValidationError, EmptyModelContentError) as exc:
                 # Schema / parse failure — re-prompt in-place without burning iteration.
                 after_invocations = _invocation_snapshot(client)
                 failed_call_cost = _recorded_cost(after_invocations[len(before_invocations) :])
                 if failed_call_cost is not None:
                     total_cost += failed_call_cost
+                else:
+                    total_cost += cost_per_iteration
                 if budget_spec.max_cost_usd is not None and total_cost >= budget_spec.max_cost_usd:
                     return _finish(
                         AgentLoopResult(
@@ -795,6 +795,8 @@ def run_agent_loop(
                 failed_call_cost = _recorded_cost(after_invocations[len(before_invocations) :])
                 if failed_call_cost is not None:
                     total_cost += failed_call_cost
+                else:
+                    total_cost += cost_per_iteration
                 if budget_spec.max_cost_usd is not None and total_cost >= budget_spec.max_cost_usd:
                     return _finish(
                         AgentLoopResult(
@@ -978,16 +980,31 @@ def run_agent_loop(
         # The model call failed this turn; consume the iteration and retry. The
         # corrective feedback is already in history. max_iterations bounds it.
         if model_call_failed:
+            if not _has_invocation_records(client):
+                total_cost += cost_per_iteration
+            if budget_spec.max_cost_usd is not None and total_cost >= budget_spec.max_cost_usd:
+                return _finish(
+                    AgentLoopResult(
+                        final_answer=None,
+                        steps=steps,
+                        iterations_used=iteration,
+                        total_cost=total_cost,
+                        stop_reason="budget_exceeded",
+                        unauthorized_tool_denials=list(unauthorized_denials),
+                    )
+                )
             continue
         # Past this point the sub-loop completed normally, so both are bound.
         assert response is not None
         assert parsed is not None
-
-        # Structured output this turn contributes to a future reset summary.
-        turn_findings[iteration] = _collect_structured_items(parsed, "findings")
-        turn_gaps[iteration] = _collect_structured_items(parsed, "coverage_gaps")
+        if _has_invocation_records(client):
+            total_cost += turn_cost
+        else:
+            total_cost += cost_per_iteration + turn_cost
 
         # Extract tool_calls from the response (field is optional on the model)
+        turn_findings[iteration] = _collect_structured_items(parsed, "findings")
+        turn_gaps[iteration] = _collect_structured_items(parsed, "coverage_gaps")
         tool_calls: list[ToolCallRequest] = []
         raw_calls = getattr(parsed, "tool_calls", None)
         if raw_calls:
@@ -1031,9 +1048,6 @@ def run_agent_loop(
             )
         )
 
-        # Accumulate synthetic cost only for legacy clients that do not record calls.
-        if not _has_invocation_records(client):
-            total_cost += cost_per_iteration
         if not tool_calls:
             _log.info("[%s turn=%d] final answer", agent_kind, iteration)
             # No tool calls → final answer

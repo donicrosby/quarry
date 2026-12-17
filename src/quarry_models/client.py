@@ -73,6 +73,7 @@ def build_invocation(
     finish_reason: str | None = None,
     max_output_tokens: int | None = None,
 ) -> ModelInvocation:
+    """Build the provenance record for one model call."""
     return ModelInvocation(
         id=str(uuid4()),
         scan_id=request.scan_id,
