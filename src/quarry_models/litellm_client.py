@@ -179,6 +179,20 @@ def _chunk_usage(chunk: Any) -> dict[str, Any] | None:
     return None
 
 
+def _streamed_usage_cost(chunks: list[Any]) -> float | None:
+    """The cost the proxy attached to the stream's usage chunk, if any.
+
+    A proxy prices its own model groups, so its final usage chunk may carry the
+    invocation's cost where the SDK's pricing map cannot. Chunks without usage,
+    or whose usage carries no positive cost, are skipped.
+    """
+    for chunk in chunks:
+        cost = _usage_cost(_chunk_usage(chunk))
+        if cost is not None:
+            return cost
+    return None
+
+
 def _chunk_model(chunks: list[Any]) -> str:
     first = chunks[0]
     if isinstance(first, dict):
@@ -413,7 +427,7 @@ class LiteLLMModelClient:
 
         def _attempt(
             with_response_format: bool, *, timeout_seconds: int, probe_shape: bool
-        ) -> tuple[Any, bool]:
+        ) -> tuple[Any, bool, float | None]:
             params: dict[str, Any] = {
                 "model": model_string,
                 "messages": messages,
@@ -497,12 +511,13 @@ class LiteLLMModelClient:
                     )
                 )
                 raise ValueError("streamed completion yielded no chunks")
+            streamed_cost = _streamed_usage_cost(chunks)
             completion, usage_estimated = aggregate_stream_chunks(chunks, messages=messages)
-            return completion, usage_estimated
+            return completion, usage_estimated, streamed_cost
 
         def _call_with_timeout_retry(
             with_response_format: bool, *, probe_shape: bool
-        ) -> tuple[Any, bool]:
+        ) -> tuple[Any, bool, float | None]:
             try:
                 return _attempt(
                     with_response_format,
@@ -521,18 +536,20 @@ class LiteLLMModelClient:
                 )
 
         try:
-            completion, usage_estimated = _call_with_timeout_retry(
+            completion, usage_estimated, streamed_cost = _call_with_timeout_retry(
                 with_response_format=True, probe_shape=True
             )
         except _StreamCreateFailed:
-            completion, usage_estimated = _call_with_timeout_retry(
+            completion, usage_estimated, streamed_cost = _call_with_timeout_retry(
                 with_response_format=False, probe_shape=False
             )
 
         content = _content(completion)
         finish_reason = _finish_reason(completion)
         token_input, token_output, cached = normalize_usage(_usage_dict(completion))
-        estimated_cost = _completion_cost(completion)
+        estimated_cost = (
+            streamed_cost if streamed_cost is not None else _completion_cost(completion)
+        )
         invocation = build_invocation(
             request,
             provider=provider,
@@ -799,11 +816,33 @@ def _finish_reason(completion: Any) -> str | None:
     return reason if isinstance(reason, str) else None
 
 
+def _usage_cost(usage: Any) -> float | None:
+    """The positive USD cost a usage mapping or object carries, if any.
+
+    A proxy may attach its own price as ``usage["cost"]`` on a mapping, as a
+    ``cost`` attribute, or as an extra field the SDK keeps in ``model_extra``.
+    A missing, non-numeric or non-positive value is treated as absent.
+    """
+    raw: Any
+    if isinstance(usage, dict):
+        raw = cast("dict[str, Any]", usage).get("cost")
+    else:
+        raw = getattr(usage, "cost", None)
+        if raw is None:
+            extra = getattr(usage, "model_extra", None)
+            if isinstance(extra, dict):
+                raw = cast("dict[str, Any]", extra).get("cost")
+    if isinstance(raw, int | float) and not isinstance(raw, bool) and raw > 0:
+        return float(raw)
+    return None
+
+
 def _completion_cost(completion: Any) -> float | None:
     """Best-effort USD cost of a completion.
 
     Prefers LiteLLM's per-response ``_hidden_params['response_cost']`` (already
-    computed by LiteLLM when the model has known pricing), then falls back to
+    computed by LiteLLM when the model has known pricing), then a cost the
+    response's own usage carries, then falls back to
     ``litellm.completion_cost(completion)``. Models without pricing (e.g. Chutes
     open models) either raise or return ``0.0``; both are normalised to ``None``
     so the report can distinguish "unpriced" from a genuine $0 charge, and a
@@ -814,6 +853,9 @@ def _completion_cost(completion: Any) -> float | None:
         raw = cast("dict[str, Any]", hidden).get("response_cost")
         if isinstance(raw, int | float) and raw > 0:
             return float(raw)
+    usage_cost = _usage_cost(getattr(completion, "usage", None))
+    if usage_cost is not None:
+        return usage_cost
     try:
         cost: Any = litellm.completion_cost(completion)
     except Exception:
