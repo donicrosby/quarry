@@ -4,6 +4,8 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -14,12 +16,16 @@ from pydantic import BaseModel, ValidationError
 from quarry.schemas import DEFAULT_MAX_OUTPUT_TOKENS
 from quarry_models.client import normalize_usage
 from quarry_models.litellm_client import LiteLLMModelClient
+from quarry_models.loop import run_agent_loop
 from quarry_models.types import (
+    BudgetSpec,
     EmptyModelContentError,
     ModelMessage,
     ModelRequest,
     TruncatedModelOutputError,
 )
+from quarry_tools.builtins import BUILTIN_REGISTRY
+from quarry_tools.runner import ToolRunner
 
 
 class HuntOutput(BaseModel):
@@ -77,6 +83,17 @@ def _fake_stream(
     if usage is not None:
         chunks.append(_chunk({}, model=model, usage=usage))
     return chunks
+
+
+class _DummyAnswer(BaseModel):
+    """Loop response model: an empty ``tool_calls`` means the final answer."""
+
+    result: str = "ok"
+    tool_calls: list[Any] = []
+
+
+def _make_runner(tmp_path: Path) -> ToolRunner:
+    return ToolRunner(repo_root=tmp_path, role="hunt", registry=BUILTIN_REGISTRY)
 
 
 def test_parses_provider_reasoning_channel() -> None:
@@ -153,11 +170,9 @@ def _completion_from_stream(
     content: str | None,
     *,
     finish_reason: str,
-    usage: dict[str, Any] | None = None,
+    usage: Any = None,
     response_cost: float | None = None,
 ) -> Any:
-    from types import SimpleNamespace
-
     hidden = {"response_cost": response_cost} if response_cost is not None else {}
     return SimpleNamespace(
         choices=[
@@ -396,8 +411,94 @@ class _FailAfterChunkStream:
 # ---------------------------------------------------------------------------
 
 
+def test_streamed_proxy_cost_comes_from_final_usage_chunk() -> None:
+    """The proxy's final usage cost takes precedence over SDK pricing."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    usage = {
+        "prompt_tokens": 12,
+        "completion_tokens": 4,
+        "total_tokens": 16,
+        "cost": 0.000254,
+    }
+    with (
+        patch("litellm.completion", return_value=_fake_stream(content, usage)),
+        patch("litellm.completion_cost", return_value=0.05) as cost_mock,
+    ):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    cost_mock.assert_not_called()
+    assert response.estimated_cost == 0.000254
+    assert client.invocations[0].estimated_cost == 0.000254
+
+
+def test_streamed_proxy_cost_counts_toward_loop_cost_cap(tmp_path: Path) -> None:
+    """The usage-chunk cost is counted by the loop before the next paid turn."""
+    usage = {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16, "cost": 0.000254}
+    content = json.dumps(
+        {"result": "pending", "tool_calls": [{"tool": "list_dir", "inputs": {"path": "."}}]}
+    )
+
+    def completion(**_kwargs: Any) -> list[dict[str, Any]]:
+        return _fake_stream(content, usage)
+
+    with patch("litellm.completion", side_effect=completion):
+        result = run_agent_loop(
+            client=LiteLLMModelClient(),
+            role="hunt",
+            agent_kind="hunt",
+            system_prompt="s",
+            initial_user_message="u",
+            runner=_make_runner(tmp_path),
+            response_model=_DummyAnswer,
+            max_iterations=3,
+            budget_spec=BudgetSpec(max_cost_usd=0.000254),
+        )
+
+    assert result.stop_reason == "budget_exceeded"
+    assert result.iterations_used == 1
+    assert result.total_cost == pytest.approx(0.000254)
+
+
+def test_streamed_unknown_proxy_cost_remains_unpriced() -> None:
+    """A proxy group absent from the SDK map stays unpriced without a usage cost."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    chunks = _fake_stream(
+        content,
+        {"prompt_tokens": 100, "completion_tokens": 20},
+        model="proxy/group-without-sdk-pricing",
+    )
+    with (
+        patch("litellm.completion", return_value=chunks),
+        patch("litellm.completion_cost", side_effect=Exception("no SDK pricing")),
+    ):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.estimated_cost is None
+    assert client.invocations[0].estimated_cost is None
+
+
+def test_streamed_proxy_zero_cost_is_treated_as_unpriced() -> None:
+    """A zero usage cost is not accepted as a free turn."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    chunks = _fake_stream(
+        content,
+        {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0},
+    )
+    with (
+        patch("litellm.completion", return_value=chunks),
+        patch("litellm.completion_cost", return_value=0.0),
+    ):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.estimated_cost is None
+    assert client.invocations[0].estimated_cost is None
+
+
 def test_cost_is_priced_from_the_aggregated_usage() -> None:
-    """Streamed calls have no hidden response cost: pricing reads the aggregated usage."""
+    """Streamed calls without a usage cost price from the aggregated usage via the SDK map."""
     content = json.dumps({"title": "x", "hypothesis": "y"})
     usage = {"prompt_tokens": 100, "completion_tokens": 20}
     with (
@@ -412,6 +513,51 @@ def test_cost_is_priced_from_the_aggregated_usage() -> None:
     assert priced.usage.completion_tokens == 20
     assert response.estimated_cost == 0.05
     assert client.invocations[0].estimated_cost == 0.05
+
+
+def test_hidden_response_cost_is_preferred_over_the_sdk_map() -> None:
+    """A per-response ``response_cost`` keeps precedence over the SDK map."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    usage = {"prompt_tokens": 100, "completion_tokens": 20}
+    completion = _completion_from_stream(
+        content, finish_reason="stop", usage=usage, response_cost=0.05
+    )
+    with (
+        patch("litellm.completion", return_value=_fake_stream(content, usage)),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        patch("litellm.completion_cost", return_value=0.08),
+    ):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    assert response.estimated_cost == 0.05
+    assert client.invocations[0].estimated_cost == 0.05
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"cost": 0.0003, "prompt_tokens": 100, "completion_tokens": 20},
+        SimpleNamespace(cost=0.0003, prompt_tokens=100, completion_tokens=20),
+        SimpleNamespace(model_extra={"cost": 0.0003}, prompt_tokens=100, completion_tokens=20),
+    ],
+    ids=["dict", "attribute", "model-extra"],
+)
+def test_completion_cost_reads_a_usage_carried_cost(usage: Any) -> None:
+    """The aggregated usage's own cost is read as a dict, an attribute or an extra field."""
+    content = json.dumps({"title": "x", "hypothesis": "y"})
+    completion = _completion_from_stream(content, finish_reason="stop")
+    completion.usage = usage
+    with (
+        patch("litellm.completion", return_value=_fake_stream(content, {"prompt_tokens": 100})),
+        patch("litellm.stream_chunk_builder", return_value=completion),
+        patch("litellm.completion_cost", return_value=0.08) as cost_mock,
+    ):
+        client = LiteLLMModelClient()
+        response = client.complete_structured(_request(), HuntOutput)
+
+    cost_mock.assert_not_called()
+    assert response.estimated_cost == 0.0003
 
 
 def test_cost_none_when_unavailable() -> None:
