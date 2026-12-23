@@ -41,7 +41,7 @@ repos:
         files: ^openspec/
 
   - repo: https://github.com/AleksaC/hadolint-py
-    rev: 6e7504451511eaeb62a3e7f14d63b0296cbf86eb # v2.15.1b3
+    rev: 8a53051b5623bd74fe751b7865ed9407f4d59911 # v2.16.1b3
     hooks:
       - id: hadolint
         name: hadolint (Dockerfile lint)
